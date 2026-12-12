@@ -1,4 +1,10 @@
-//! Tonaufnahme über WASAPI: Systemsound per Loopback, optional Mikrofon.
+//! Tonaufnahme über WASAPI: pro Tonspur eine Quelle.
+//!
+//! * Gerät: Mikrofon oder der komplette Systemsound eines Ausgabegeräts (Loopback).
+//! * Programme: Process Loopback (siehe [`crate::procaudio`]) für eine Gruppe von
+//!   Prozessnamen (z. B. Spotify) oder für "alles andere mit Ton" (Spiel, Browser …).
+//!   Eine Spur kann so aus mehreren Prozessen bestehen; jeder hat einen eigenen
+//!   Chunk-Strom, beim Speichern werden sie zeitgenau zusammengemischt.
 //!
 //! **Warum nicht in FFmpeg?** FFmpeg kann unter Windows kein WASAPI-Loopback.
 //! Rohes Audio per Pipe an FFmpeg zu schicken wäre möglich, aber dann hängt die
@@ -15,7 +21,7 @@
 //!   AAC-Encoding passiert nur beim Speichern eines Clips (< 1 s CPU für 90 s Ton),
 //!   nicht dauerhaft.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -41,6 +47,7 @@ use windows::Win32::System::Com::{
 use windows::core::PWSTR;
 
 use crate::clock::{self, TICKS_PER_SEC, Ticks};
+use crate::procaudio::{self, ProcInfo};
 use crate::ringbuffer::RingBuffer;
 
 pub const SAMPLE_RATE: u32 = 48_000;
@@ -58,23 +65,19 @@ pub enum Source {
     SystemLoopback(Option<String>),
     /// Mikrofon; `None` = Standard-Aufnahmegerät, sonst Teil des Gerätenamens.
     Microphone(Option<String>),
+    /// Programme mit diesen Prozessnamen (samt Unterprozessen), z. B. `["Spotify.exe"]`.
+    Apps(Vec<String>),
+    /// Alle anderen Programme, die gerade eine Audio-Session haben, außer diesen
+    /// Prozessnamen (und deren Unterprozessen).
+    Rest(Vec<String>),
 }
 
 impl Source {
-    fn tag(&self) -> &'static str {
-        match self {
-            Source::SystemLoopback(_) => "sys",
-            Source::Microphone(_) => "mic",
-        }
-    }
-    pub fn title(&self) -> &'static str {
-        match self {
-            Source::SystemLoopback(_) => "Systemsound",
-            Source::Microphone(_) => "Mikrofon",
-        }
-    }
     fn is_loopback(&self) -> bool {
         matches!(self, Source::SystemLoopback(_))
+    }
+    fn is_device(&self) -> bool {
+        matches!(self, Source::SystemLoopback(_) | Source::Microphone(_))
     }
     /// Folgt dem Windows-Standardgerät (kein fester Name konfiguriert)?
     fn follows_default(&self) -> bool {
@@ -89,13 +92,21 @@ struct Chunk {
     end: Ticks,
 }
 
+/// Chunk-Index eines einzelnen Aufnahmestroms (ein Gerät oder ein Prozess).
+type ChunkList = Arc<Mutex<VecDeque<Chunk>>>;
+
 #[derive(Default)]
 struct Shared {
-    chunks: VecDeque<Chunk>,
+    /// Alle Ströme dieser Spur (bei Programm-Spuren einer pro erfasstem Prozess,
+    /// auch beendete, solange sie noch Material im Buffer haben).
+    streams: Vec<ChunkList>,
+    /// Anzeige: Gerätename bzw. erfasste Programme.
     device: Option<String>,
 }
 
 pub struct AudioTrack {
+    /// Spurname (erscheint als Name der Tonspur im Clip).
+    pub name: String,
     pub source: Source,
     shared: Arc<Mutex<Shared>>,
     stop: Arc<AtomicBool>,
@@ -103,20 +114,28 @@ pub struct AudioTrack {
 }
 
 impl AudioTrack {
-    /// Startet die Aufnahme in einem eigenen Thread. Fehlende Geräte sind kein
-    /// Fehler: der Thread versucht es alle 2 s erneut (z. B. Headset eingesteckt).
-    pub fn start(source: Source, dir: PathBuf, keep_secs: u32, ring: RingBuffer) -> Result<Self> {
+    /// Startet die Aufnahme in einem eigenen Thread. Fehlende Geräte/Programme sind
+    /// kein Fehler: der Thread sucht alle 2 s erneut (z. B. Headset eingesteckt,
+    /// Spotify gestartet).
+    pub fn start(name: String, source: Source, dir: PathBuf, keep_secs: u32, ring: RingBuffer) -> Result<Self> {
         std::fs::create_dir_all(&dir).with_context(|| format!("{} anlegen", dir.display()))?;
         let shared = Arc::new(Mutex::new(Shared::default()));
         let stop = Arc::new(AtomicBool::new(false));
-        let (s2, st2, src2) = (shared.clone(), stop.clone(), source.clone());
+        let (s2, st2, src2, n2) = (shared.clone(), stop.clone(), source.clone(), name.clone());
         let thread = std::thread::Builder::new()
-            .name(format!("audio-{}", source.tag()))
-            .spawn(move || capture_thread(src2, dir, keep_secs, ring, s2, st2))
+            .name(format!("audio-{name}"))
+            .spawn(move || {
+                if src2.is_device() {
+                    device_thread(n2, src2, dir, keep_secs, ring, s2, st2)
+                } else {
+                    apps_thread(n2, src2, dir, keep_secs, ring, s2, st2)
+                }
+            })
             .context("Audio-Thread starten")?;
-        Ok(AudioTrack { source, shared, stop, thread: Mutex::new(Some(thread)) })
+        Ok(AudioTrack { name, source, shared, stop, thread: Mutex::new(Some(thread)) })
     }
 
+    /// Gerätename bzw. Liste der gerade erfassten Programme.
     pub fn device_name(&self) -> Option<String> {
         self.shared.lock().unwrap().device.clone()
     }
@@ -130,28 +149,70 @@ impl AudioTrack {
     }
 
     /// Schreibt genau den Bereich `[from, to)` als rohes PCM (s16le, 48 kHz, stereo).
+    /// Mehrere Ströme (Prozesse) werden dabei zusammengemischt.
     pub fn render(&self, from: Ticks, to: Ticks, out: &Path) -> Result<()> {
-        let chunks: Vec<Chunk> = {
-            let g = self.shared.lock().unwrap();
-            g.chunks.iter().filter(|c| c.end > from && c.start < to).cloned().collect()
-        };
-        let mut files = Vec::with_capacity(chunks.len());
-        for c in &chunks {
-            let mut data = Vec::new();
-            // Die neueste Datei wird evtl. gerade beschrieben; unvollständige Pakete am
-            // Ende werden von parse_chunk ignoriert.
-            File::open(&c.path)
-                .and_then(|mut f| f.read_to_end(&mut data))
-                .with_context(|| format!("{} lesen", c.path.display()))?;
-            files.push(data);
+        let lists: Vec<ChunkList> = self.shared.lock().unwrap().streams.clone();
+        let total = ticks_to_frames(to - from).max(0) as usize;
+        let mut acc = vec![0i16; total * CHANNELS as usize];
+        for list in lists {
+            let chunks: Vec<Chunk> =
+                list.lock().unwrap().iter().filter(|c| c.end > from && c.start < to).cloned().collect();
+            if chunks.is_empty() {
+                continue;
+            }
+            let mut files = Vec::with_capacity(chunks.len());
+            for c in &chunks {
+                let mut data = Vec::new();
+                // Die neueste Datei wird evtl. gerade beschrieben; unvollständige Pakete am
+                // Ende werden von parse_chunk ignoriert. Eine schon gelöschte Datei (Prozess
+                // beendet, Buffer abgelaufen) ist kein Fehler.
+                if File::open(&c.path).and_then(|mut f| f.read_to_end(&mut data)).is_ok() {
+                    files.push(data);
+                }
+            }
+            let mut packets = Vec::new();
+            for data in &files {
+                parse_chunk(data, &mut packets);
+            }
+            place_packets(&packets, from, to, MixInto { acc: &mut acc, pos: 0 })?;
         }
-        let mut packets = Vec::new();
-        for data in &files {
-            parse_chunk(data, &mut packets);
+        let mut w = BufWriter::new(File::create(out).with_context(|| format!("{} anlegen", out.display()))?);
+        for s in &acc {
+            w.write_all(&s.to_le_bytes())?;
         }
-        let w = BufWriter::new(File::create(out).with_context(|| format!("{} anlegen", out.display()))?);
-        place_packets(&packets, from, to, w)
+        w.flush()?;
+        Ok(())
     }
+}
+
+/// Addiert s16le-Daten (mit Sättigung) auf einen Mischpuffer.
+struct MixInto<'a> {
+    acc: &'a mut [i16],
+    pos: usize,
+}
+
+impl Write for MixInto<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        // place_packets schreibt immer ganze Frames, also gerade Byte-Anzahlen.
+        debug_assert!(buf.len().is_multiple_of(2));
+        for s in buf.as_chunks::<2>().0 {
+            if let Some(a) = self.acc.get_mut(self.pos) {
+                *a = a.saturating_add(i16::from_le_bytes(*s));
+            }
+            self.pos += 1;
+        }
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Unhörbar leises Paket (Spitze ≤ −78 dBFS)? Solche Pakete (pausierte Programme
+/// liefern dauernd Rauschen im untersten Bit) werden nicht gespeichert; die Lücke
+/// wird beim Speichern zu Stille.
+fn is_quiet(pcm: &[u8]) -> bool {
+    pcm.as_chunks::<2>().0.iter().all(|s| i16::from_le_bytes(*s).unsigned_abs() <= 4)
 }
 
 impl Drop for AudioTrack {
@@ -304,6 +365,7 @@ fn find_device(en: &IMMDeviceEnumerator, source: &Source) -> Result<IMMDevice> {
         let (flow, name) = match source {
             Source::SystemLoopback(n) => (eRender, n),
             Source::Microphone(n) => (eCapture, n),
+            Source::Apps(_) | Source::Rest(_) => return Err(anyhow!("Programm-Quelle hat kein Gerät")),
         };
         let Some(name) = name else {
             return Ok(en.GetDefaultAudioEndpoint(flow, eConsole)?);
@@ -342,13 +404,10 @@ struct Stream {
     device_id: String,
 }
 
-fn open_stream(en: &IMMDeviceEnumerator, source: &Source) -> Result<(Stream, String)> {
-    let dev = find_device(en, source)?;
-    let name = device_name(&dev);
-    let id = device_id(&dev);
-    // Windows wandelt das Mischformat des Geräts (z. B. 32-bit float 7.1) selbst in
-    // 48 kHz / 16 bit / stereo um (AUTOCONVERTPCM) – wir müssen nichts resamplen.
-    let fmt = WAVEFORMATEX {
+/// Unser Wunschformat. Windows wandelt das Mischformat des Geräts (z. B. 32-bit
+/// float 7.1) selbst in 48 kHz / 16 bit / stereo um (AUTOCONVERTPCM).
+fn wave_format() -> WAVEFORMATEX {
+    WAVEFORMATEX {
         wFormatTag: WAVE_FORMAT_PCM as u16,
         nChannels: CHANNELS,
         nSamplesPerSec: SAMPLE_RATE,
@@ -356,34 +415,55 @@ fn open_stream(en: &IMMDeviceEnumerator, source: &Source) -> Result<(Stream, Str
         nBlockAlign: FRAME_BYTES as u16,
         wBitsPerSample: 16,
         cbSize: 0,
-    };
+    }
+}
+
+/// Initialisiert und startet einen Capture-Client im gemeinsamen Modus.
+fn start_client(client: &IAudioClient, loopback: bool) -> Result<IAudioCaptureClient> {
+    let fmt = wave_format();
     let mut flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-    if source.is_loopback() {
+    if loopback {
         flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
     }
     // SAFETY: COM-Aufrufe an gültigen Interfaces; `fmt` lebt während Initialize.
     unsafe {
-        let client: IAudioClient = dev.Activate(CLSCTX_ALL, None)?;
         // 200 ms Puffer: wir lesen alle 10 ms, also viel Reserve gegen Ruckler.
         client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2_000_000, 0, &fmt, None)?;
         let capture: IAudioCaptureClient = client.GetService()?;
         client.Start()?;
-        Ok((Stream { client, capture, device_id: id }, name))
+        Ok(capture)
     }
 }
 
-/// Schreibt Pakete in rotierende Chunk-Dateien und pflegt den Index.
+fn open_stream(en: &IMMDeviceEnumerator, source: &Source) -> Result<(Stream, String)> {
+    let dev = find_device(en, source)?;
+    let name = device_name(&dev);
+    let id = device_id(&dev);
+    // SAFETY: COM-Aufruf an gültigem Interface.
+    let client: IAudioClient = unsafe { dev.Activate(CLSCTX_ALL, None) }?;
+    let capture = start_client(&client, source.is_loopback())?;
+    Ok((Stream { client, capture, device_id: id }, name))
+}
+
+/// Schreibt Pakete eines Stroms in rotierende Chunk-Dateien und pflegt dessen Index.
 struct ChunkWriter {
     dir: PathBuf,
-    tag: &'static str,
+    tag: String,
     seq: u64,
     file: Option<File>,
     cur_start: Ticks,
     buf: Vec<u8>,
-    shared: Arc<Mutex<Shared>>,
+    list: ChunkList,
 }
 
 impl ChunkWriter {
+    /// Neuer Strom, gleich in der Spur angemeldet.
+    fn new(dir: &Path, tag: String, shared: &Arc<Mutex<Shared>>) -> Self {
+        let list: ChunkList = Arc::default();
+        shared.lock().unwrap().streams.push(list.clone());
+        ChunkWriter { dir: dir.to_path_buf(), tag, seq: 0, file: None, cur_start: 0, buf: Vec::new(), list }
+    }
+
     fn write(&mut self, t: Ticks, pcm: &[u8], unsure: bool) -> Result<()> {
         let frames = (pcm.len() / FRAME_BYTES) as i64;
         let end = t + frames * TICKS_PER_SEC / SAMPLE_RATE as i64;
@@ -392,34 +472,55 @@ impl ChunkWriter {
             let path = self.dir.join(format!("{}_{:08}.pcm", self.tag, self.seq));
             self.file = Some(File::create(&path).with_context(|| format!("{} anlegen", path.display()))?);
             self.cur_start = t;
-            self.shared.lock().unwrap().chunks.push_back(Chunk { path, start: t, end });
+            self.list.lock().unwrap().push_back(Chunk { path, start: t, end });
         }
         encode_packet(t, pcm, unsure, &mut self.buf);
         // Ein write pro Paket (~100/s): landet im Dateicache, sofort für render() lesbar.
         self.file.as_mut().unwrap().write_all(&self.buf)?;
-        if let Some(c) = self.shared.lock().unwrap().chunks.back_mut() {
+        if let Some(c) = self.list.lock().unwrap().back_mut() {
             c.end = c.end.max(end);
         }
         Ok(())
     }
 
-    fn prune(&mut self, keep_from: Ticks) {
+    /// Löscht Chunks, die vor `keep_from` enden. Den aktuellen (letzten) Chunk eines
+    /// laufenden Stroms nie, bei einem beendeten Strom (`finished`) auch diesen.
+    fn prune(&mut self, keep_from: Ticks, finished: bool) {
+        let min_len = if finished { 0 } else { 1 };
         let doomed: Vec<PathBuf> = {
-            let mut g = self.shared.lock().unwrap();
+            let mut g = self.list.lock().unwrap();
             let mut v = Vec::new();
-            // Den aktuellen (letzten) Chunk nie löschen.
-            while g.chunks.len() > 1 && g.chunks.front().is_some_and(|c| c.end < keep_from) {
-                v.push(g.chunks.pop_front().unwrap().path);
+            while g.len() > min_len && g.front().is_some_and(|c| c.end < keep_from) {
+                v.push(g.pop_front().unwrap().path);
             }
             v
         };
+        if finished && !doomed.is_empty() {
+            self.file = None; // Datei schließen, damit sie gelöscht werden kann
+        }
         for p in doomed {
             let _ = std::fs::remove_file(p);
         }
     }
+
+    fn is_empty(&self) -> bool {
+        self.list.lock().unwrap().is_empty()
+    }
+
+    /// Strom aus der Spur abmelden (nachdem er leer ist).
+    fn unregister(&self, shared: &Arc<Mutex<Shared>>) {
+        shared.lock().unwrap().streams.retain(|l| !Arc::ptr_eq(l, &self.list));
+    }
 }
 
-fn capture_thread(
+/// Löschgrenze: Buffer-Länge, aber nichts, was ein ausstehender Clip braucht.
+fn prune_floor(ring: &RingBuffer, keep: Ticks) -> Ticks {
+    let now_floor = clock::now() - keep;
+    ring.pin_floor().map_or(now_floor, |p| p.min(now_floor))
+}
+
+fn device_thread(
+    name: String,
     source: Source,
     dir: PathBuf,
     keep_secs: u32,
@@ -428,38 +529,257 @@ fn capture_thread(
     stop: Arc<AtomicBool>,
 ) {
     let _com = ComGuard::init();
-    let mut writer = ChunkWriter {
-        dir,
-        tag: source.tag(),
-        seq: 0,
-        file: None,
-        cur_start: 0,
-        buf: Vec::with_capacity(64 * 1024),
-        shared: shared.clone(),
-    };
+    let mut writer = ChunkWriter::new(&dir, "dev".into(), &shared);
     let keep = keep_secs as i64 * TICKS_PER_SEC;
     let mut last_error = String::new();
 
     while !stop.load(Ordering::SeqCst) {
         let result = enumerator().and_then(|en| {
-            let (stream, name) = open_stream(&en, &source)?;
-            tracing::info!("{}: Aufnahme von \"{name}\"", source.title());
-            shared.lock().unwrap().device = Some(name);
+            let (stream, dev) = open_stream(&en, &source)?;
+            tracing::info!("{name}: Aufnahme von \"{dev}\"");
+            shared.lock().unwrap().device = Some(dev);
             last_error.clear();
-            run_stream(&en, &source, &stream, &mut writer, &ring, keep, &stop)
+            run_stream(&en, &name, &source, &stream, &mut writer, &ring, keep, &stop)
         });
         if let Err(e) = result {
             let msg = format!("{e:#}");
             if msg != last_error {
-                tracing::warn!("{}: {msg} – neuer Versuch in 2 s", source.title());
+                tracing::warn!("{name}: {msg} – neuer Versuch in 2 s");
                 last_error = msg;
             }
             shared.lock().unwrap().device = None;
             let until = Instant::now() + Duration::from_secs(2);
             while Instant::now() < until && !stop.load(Ordering::SeqCst) {
-                writer.prune(clock::now() - keep);
+                writer.prune(prune_floor(&ring, keep), false);
                 std::thread::sleep(Duration::from_millis(100));
             }
+        }
+    }
+}
+
+/// Liest alle anstehenden Pakete eines Capture-Clients in den Writer.
+/// Stille/unhörbare Pakete werden übersprungen. `stats` = (Pakete, davon leise).
+fn drain(
+    capture: &IAudioCaptureClient,
+    writer: &mut ChunkWriter,
+    fix: &mut ClockFix,
+    title: &str,
+    stats: &mut (u32, u32),
+) -> Result<()> {
+    // SAFETY: COM-Aufrufe an gültigen Interfaces; der Puffer ist zwischen GetBuffer
+    // und ReleaseBuffer gültig und wird nur dort gelesen.
+    unsafe {
+        while capture.GetNextPacketSize()? > 0 {
+            let mut data: *mut u8 = std::ptr::null_mut();
+            let mut frames = 0u32;
+            let mut flags = 0u32;
+            let mut qpc = 0u64;
+            capture.GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut qpc))?;
+            let len = frames as usize * FRAME_BYTES;
+            let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null();
+            let unsure = flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0;
+            let t = fix.correct(qpc as Ticks, frames, clock::now(), title);
+            stats.0 += 1;
+            let r = if silent || is_quiet(std::slice::from_raw_parts(data, len)) {
+                stats.1 += 1;
+                Ok(())
+            } else {
+                writer.write(t, std::slice::from_raw_parts(data, len), unsure)
+            };
+            capture.ReleaseBuffer(frames)?;
+            r?;
+        }
+    }
+    Ok(())
+}
+
+/// Ein per Process Loopback erfasster Prozess(baum).
+struct ProcCapture {
+    pid: u32,
+    exe: String,
+    client: IAudioClient,
+    capture: IAudioCaptureClient,
+    writer: ChunkWriter,
+    fix: ClockFix,
+}
+
+/// Welche Prozess(bäume) gehören gerade zur Spur? Liefert Wurzel-PIDs.
+fn wanted_pids(
+    source: &Source,
+    procs: &HashMap<u32, ProcInfo>,
+    sessions: &[u32],
+    own_pid: u32,
+) -> Vec<u32> {
+    let matches_any = |exe: &str, names: &[String]| names.iter().any(|n| procaudio::exe_matches(exe, n));
+    match source {
+        Source::Apps(names) => procs
+            .values()
+            .filter(|p| matches_any(&p.exe, names))
+            // nur Wurzeln: Der Elternprozess gehört nicht selbst zur Gruppe
+            .filter(|p| procs.get(&p.parent).is_none_or(|pp| !matches_any(&pp.exe, names)))
+            .map(|p| p.pid)
+            .collect(),
+        Source::Rest(excluded) => {
+            let candidates: Vec<u32> = sessions
+                .iter()
+                .copied()
+                .filter(|&pid| {
+                    let chain: Vec<u32> = std::iter::once(pid).chain(procaudio::ancestors(procs, pid)).collect();
+                    chain.iter().all(|&p| {
+                        p != own_pid && procs.get(&p).is_none_or(|info| !matches_any(&info.exe, excluded))
+                    })
+                })
+                .collect();
+            // Liegt ein Kandidat im Baum eines anderen, deckt der andere ihn schon ab.
+            candidates
+                .iter()
+                .copied()
+                .filter(|&pid| !procaudio::ancestors(procs, pid).iter().any(|a| candidates.contains(a)))
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Spur aus Programmen: erfasst alle passenden Prozesse, passt die Auswahl alle 2 s an.
+fn apps_thread(
+    name: String,
+    source: Source,
+    dir: PathBuf,
+    keep_secs: u32,
+    ring: RingBuffer,
+    shared: Arc<Mutex<Shared>>,
+    stop: Arc<AtomicBool>,
+) {
+    let _com = ComGuard::init();
+    let keep = keep_secs as i64 * TICKS_PER_SEC;
+    let own_pid = std::process::id();
+    let mut active: Vec<ProcCapture> = Vec::new();
+    let mut retired: Vec<ChunkWriter> = Vec::new();
+    // Fehlgeschlagene PIDs nicht dauernd neu versuchen.
+    let mut failed: HashMap<u32, Instant> = HashMap::new();
+    let mut stream_no = 0u32;
+    let mut last_scan: Option<Instant> = None;
+    let mut stats_since = Instant::now();
+    let mut stats = (0u32, 0u32);
+    let mut en: Option<IMMDeviceEnumerator> = None;
+
+    while !stop.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(10));
+        let mut i = 0;
+        while i < active.len() {
+            let c = &mut active[i];
+            if let Err(e) = drain(&c.capture, &mut c.writer, &mut c.fix, &name, &mut stats) {
+                tracing::info!("{name}: {} (PID {}) beendet: {e:#}", c.exe, c.pid);
+                let c = active.swap_remove(i);
+                // SAFETY: Stop an einem gestarteten Client ist immer erlaubt.
+                unsafe {
+                    let _ = c.client.Stop();
+                }
+                retired.push(c.writer);
+            } else {
+                i += 1;
+            }
+        }
+
+        if last_scan.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+            continue;
+        }
+        last_scan = Some(Instant::now());
+        if en.is_none() {
+            en = enumerator().ok();
+        }
+        let procs = procaudio::snapshot();
+        let sessions = match (&source, &en) {
+            (Source::Rest(_), Some(en)) => procaudio::session_pids(en),
+            _ => Vec::new(),
+        };
+        let wanted = wanted_pids(&source, &procs, &sessions, own_pid);
+
+        // Beendete Prozesse abmelden. "Rest" behält einen Prozess, solange er läuft,
+        // auch wenn seine Session gerade abgelaufen ist (spart Neustarts).
+        let mut i = 0;
+        while i < active.len() {
+            let c = &active[i];
+            let alive = procs.get(&c.pid).is_some_and(|p| p.exe == c.exe);
+            let keep_it = alive && (wanted.contains(&c.pid) || matches!(source, Source::Rest(_)));
+            if keep_it {
+                i += 1;
+                continue;
+            }
+            let c = active.swap_remove(i);
+            tracing::info!("{name}: {} (PID {}) nicht mehr erfasst", c.exe, c.pid);
+            // SAFETY: Stop an einem gestarteten Client ist immer erlaubt.
+            unsafe {
+                let _ = c.client.Stop();
+            }
+            retired.push(c.writer);
+        }
+
+        // Neue Prozesse erfassen.
+        failed.retain(|_, t| t.elapsed() < Duration::from_secs(30));
+        for pid in wanted {
+            if active.iter().any(|c| c.pid == pid) || failed.contains_key(&pid) {
+                continue;
+            }
+            let exe = procs.get(&pid).map(|p| p.exe.clone()).unwrap_or_default();
+            let opened = procaudio::activate_process_loopback(pid)
+                .and_then(|client| start_client(&client, true).map(|cap| (client, cap)));
+            match opened {
+                Ok((client, capture)) => {
+                    stream_no += 1;
+                    tracing::info!("{name}: erfasse {exe} (PID {pid})");
+                    active.push(ProcCapture {
+                        pid,
+                        exe,
+                        client,
+                        capture,
+                        writer: ChunkWriter::new(&dir, format!("p{stream_no:03}"), &shared),
+                        fix: ClockFix::default(),
+                    });
+                }
+                Err(e) => {
+                    tracing::warn!("{name}: {exe} (PID {pid}) nicht erfassbar: {e:#}");
+                    failed.insert(pid, Instant::now());
+                }
+            }
+        }
+
+        let label = if active.is_empty() {
+            None
+        } else {
+            let mut names: Vec<&str> = active.iter().map(|c| c.exe.as_str()).collect();
+            names.sort_unstable();
+            names.dedup();
+            Some(names.join(", "))
+        };
+        shared.lock().unwrap().device = label;
+
+        // Alte Chunks löschen; beendete Ströme verschwinden, sobald sie leer sind.
+        let floor = prune_floor(&ring, keep);
+        for c in &mut active {
+            c.writer.prune(floor, false);
+        }
+        retired.retain_mut(|w| {
+            w.prune(floor, true);
+            if w.is_empty() {
+                w.unregister(&shared);
+                false
+            } else {
+                true
+            }
+        });
+
+        if stats_since.elapsed() > Duration::from_secs(10) {
+            tracing::debug!("{name}: {} Prozesse, {} Pakete ({} leise)", active.len(), stats.0, stats.1);
+            stats = (0, 0);
+            stats_since = Instant::now();
+        }
+    }
+    for c in &active {
+        // SAFETY: Stop an einem gestarteten Client ist immer erlaubt.
+        unsafe {
+            let _ = c.client.Stop();
         }
     }
 }
@@ -501,8 +821,10 @@ impl ClockFix {
 }
 
 /// Liest Pakete, bis ein Fehler auftritt, das Standardgerät wechselt oder gestoppt wird.
+#[allow(clippy::too_many_arguments)]
 fn run_stream(
     en: &IMMDeviceEnumerator,
+    name: &str,
     source: &Source,
     s: &Stream,
     writer: &mut ChunkWriter,
@@ -512,67 +834,31 @@ fn run_stream(
 ) -> Result<()> {
     let follows_default = source.follows_default();
     let mut last_check = Instant::now();
-    // Diagnose: Pakete und Spitzenpegel pro 10 s (Log-Level debug).
+    // Diagnose: Pakete pro 10 s (Log-Level debug).
     let mut stat_since = Instant::now();
-    let (mut stat_packets, mut stat_silent, mut stat_peak) = (0u32, 0u32, 0i16);
+    let mut stats = (0u32, 0u32);
     let mut clock_fix = ClockFix::default();
     let result = (|| -> Result<()> {
         while !stop.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(10));
-            // SAFETY: COM-Aufrufe an gültigen Interfaces; der Puffer ist zwischen
-            // GetBuffer und ReleaseBuffer gültig und wird nur dort gelesen.
-            unsafe {
-                loop {
-                    if s.capture.GetNextPacketSize()? == 0 {
-                        break;
-                    }
-                    let mut data: *mut u8 = std::ptr::null_mut();
-                    let mut frames = 0u32;
-                    let mut flags = 0u32;
-                    let mut qpc = 0u64;
-                    s.capture.GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut qpc))?;
-                    let len = frames as usize * FRAME_BYTES;
-                    let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0;
-                    let unsure = flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0;
-                    let t = clock_fix.correct(qpc as Ticks, frames, clock::now(), source.title());
-                    stat_packets += 1;
-                    let r = if silent || data.is_null() {
-                        stat_silent += 1;
-                        writer.write(t, &vec![0u8; len], unsure)
-                    } else {
-                        let pcm = std::slice::from_raw_parts(data, len);
-                        if tracing::enabled!(tracing::Level::DEBUG) {
-                            for smp in pcm.as_chunks::<2>().0 {
-                                stat_peak = stat_peak.max(i16::from_le_bytes([smp[0], smp[1]]).saturating_abs());
-                            }
-                        }
-                        writer.write(t, pcm, unsure)
-                    };
-                    s.capture.ReleaseBuffer(frames)?;
-                    r?;
-                }
-            }
+            drain(&s.capture, writer, &mut clock_fix, name, &mut stats)?;
             if stat_since.elapsed() > Duration::from_secs(10) {
-                tracing::debug!(
-                    "{}: {stat_packets} Pakete ({stat_silent} still), Spitze {:.1} dBFS",
-                    source.title(),
-                    20.0 * (stat_peak.max(1) as f64 / 32768.0).log10()
-                );
+                tracing::debug!("{name}: {} Pakete ({} leise)", stats.0, stats.1);
                 stat_since = Instant::now();
-                (stat_packets, stat_silent, stat_peak) = (0, 0, 0);
+                stats = (0, 0);
             }
             if last_check.elapsed() > Duration::from_secs(2) {
                 last_check = Instant::now();
-                let floor = ring.pin_floor().map_or(clock::now() - keep, |p| p.min(clock::now() - keep));
-                writer.prune(floor);
+                writer.prune(prune_floor(ring, keep), false);
                 // Ausgabegerät gewechselt (z. B. Kopfhörer statt Lautsprecher)? Dann neu öffnen,
                 // sonst würde der Loopback weiter das alte, stumme Gerät aufnehmen.
                 if follows_default
                     && let Ok(dev) = find_device(en, source)
-                        && device_id(&dev) != s.device_id {
-                            tracing::info!("{}: Standardgerät gewechselt", source.title());
-                            return Ok(());
-                        }
+                    && device_id(&dev) != s.device_id
+                {
+                    tracing::info!("{name}: Standardgerät gewechselt");
+                    return Ok(());
+                }
             }
         }
         Ok(())
@@ -653,6 +939,40 @@ mod tests {
         assert_eq!(t1, 2_005 * MS); // erste Schätzung: 5 ms zu spät
         let t2 = f.correct(bad + 2_010 * MS, 480, 2_021 * MS, "t");
         assert_eq!(t2, 2_011 * MS); // Schätzung verbessert sich: nur noch 1 ms daneben
+    }
+
+    #[test]
+    fn mix_saturates() {
+        let mut acc = vec![30_000i16, -5, 7];
+        let mut m = MixInto { acc: &mut acc, pos: 0 };
+        m.write_all(&[10_000i16.to_le_bytes(), 5i16.to_le_bytes(), 1i16.to_le_bytes()].concat()).unwrap();
+        assert_eq!(acc, vec![i16::MAX, 0, 8]);
+        assert!(is_quiet(&[3i16.to_le_bytes(), (-4i16).to_le_bytes()].concat()));
+        assert!(!is_quiet(&[5i16.to_le_bytes()].concat()));
+    }
+
+    #[test]
+    fn rest_picks_session_roots_without_excluded_trees() {
+        let p = |pid, parent, exe: &str| (pid, ProcInfo { pid, parent, exe: exe.into() });
+        let procs: HashMap<u32, ProcInfo> = [
+            p(1, 0, "explorer.exe"),
+            p(10, 1, "Discord.exe"),
+            p(11, 10, "Discord.exe"), // Discord-Audio im Kindprozess
+            p(20, 1, "chrome.exe"),
+            p(21, 20, "chrome.exe"), // Session im Kind, Eltern ebenfalls Session
+            p(30, 1, "VALORANT.exe"),
+            p(40, 1, "clipfarmer-ui.exe"),
+            p(41, 40, "msedgewebview2.exe"), // Vorschau in unserer Oberfläche
+        ]
+        .into_iter()
+        .collect();
+        let sessions = [11, 20, 21, 30, 41];
+        let src = Source::Rest(vec!["Discord.exe".into(), "clipfarmer-ui.exe".into()]);
+        let mut got = wanted_pids(&src, &procs, &sessions, 999);
+        got.sort();
+        assert_eq!(got, vec![20, 30]);
+        let apps = Source::Apps(vec!["Discord.exe".into()]);
+        assert_eq!(wanted_pids(&apps, &procs, &[], 999), vec![10]);
     }
 
     #[test]

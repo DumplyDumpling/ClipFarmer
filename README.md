@@ -114,13 +114,25 @@ als Meldung angezeigt, die laufende Aufnahme bleibt dann bestehen.
 | `clip.retrigger` | `"extend"` | `extend` oder `separate`, siehe unten |
 | `clip.max_clip_seconds` | `300` | Obergrenze für verlängerte Clips |
 | `audio.enabled` | `true` | Ton komplett an/aus |
-| `audio.system` | `true` | Systemsound per Loopback |
-| `audio.system_device` | Standardgerät | Teil des Gerätenamens, z. B. `"Realtek"` |
-| `audio.microphone` | `false` | Mikrofon aufnehmen |
-| `audio.microphone_device` | Standardgerät | Teil des Gerätenamens |
-| `audio.mix_microphone` | `true` | Spur 1 = Spiel + Mikrofon gemischt, danach beide einzeln. `false` = nur getrennte Spuren (die meisten Player spielen nur Spur 1) |
+| `audio.mix_track` | `true` | Zusätzliche Spur 1 „Gesamt“ mit allem gemischt (die meisten Player und Discord spielen nur Spur 1) |
 | `audio.bitrate_kbps` | `160` | AAC pro Spur |
 | `audio.offset_ms` | `0` | Ton verschieben (+ = später), für feste Latenzen |
+| `[[audio.tracks]]` | siehe unten | Liste der Tonspuren in Clip-Reihenfolge |
+
+**Tonspuren.** Jede `[[audio.tracks]]` hat `name`, `source` und je nach Quelle `apps` oder `device`:
+
+| `source` | Inhalt |
+|---|---|
+| `apps` | Ton bestimmter Programme samt Unterprozessen, `apps = ["Spotify.exe"]` |
+| `rest` | alle anderen Programme mit Ton (Spiel, Browser, Wallpaper …), ohne die aus `apps`-Spuren |
+| `microphone` | Mikrofon; `device` = Teil des Gerätenamens, leer = Windows-Standard |
+| `system` | kompletter Ton eines Ausgabegeräts (enthält alles, wie vor Phase 2) |
+
+Standard: Spotify · Mikrofon · Discord (`Discord.exe`, `DiscordPTB.exe`, `DiscordCanary.exe`) ·
+Spiel & Rest. Die Programm-Spuren nutzen WASAPI *Process Loopback*: Windows liefert den Ton
+eines Prozessbaums direkt aus der Audio-Engine, ohne den Prozess anzufassen (wie OBS
+„Anwendungsaudioaufnahme“). Programme werden alle 2 s neu gesucht. Wer später startet, ist
+ab dann dabei. Systemklänge von Windows (Benachrichtigungen) sind in keiner Programm-Spur.
 
 Dateinamen: `clip_2026-12-12_18-40-05.mp4`. Maßgeblich ist der Zeitpunkt des (ersten) Tastendrucks.
 Existiert der Name schon, wird `_2`, `_3` … angehängt.
@@ -138,9 +150,14 @@ cargo run --release --example audio_meter   # während Ton läuft: zeigt Pegel a
 Auf dem Entwicklungsrechner war es `Speakers (Realtek(R) Audio)`. Dann:
 
 ```toml
-[audio]
-system_device = "Speakers (Realtek"
+[[audio.tracks]]
+name = "Systemsound"
+source = "system"
+device = "Speakers (Realtek"
 ```
+
+Mit den Programm-Spuren (Standard) ist das nicht nötig: Process Loopback greift den Ton vor
+Sonar ab.
 
 Beachte: Dann sind auch die Stimmen deiner Mitspieler im Clip. Außerdem liefert der
 Sonar-Treiber falsche Paket-Zeitstempel (um 2³²·10⁵ Ticks versetzt). ClipFarmer erkennt
@@ -265,9 +282,9 @@ das Log in `%LOCALAPPDATA%\ClipFarmer\clipfarmer.log`.
    ```
    Achtung: Das Skript zeigt ~30 s lang ein blinkendes Testbild im Vollbild und piept leise.
    Maßgeblich ist der Median. Unter ±45 ms gilt als lippensynchron.
-   Mikrofon: `microphone = true` setzen und neu laden. Jeder Player spielt dann Spur 1
-   „Systemsound + Mikrofon“. In VLC erscheinen unter *Audio → Audiospur* zusätzlich
-   „Systemsound“ und „Mikrofon“ einzeln.
+   Tonspuren: Jeder Player spielt Spur 1 „Gesamt“. In VLC erscheinen unter
+   *Audio → Audiospur* zusätzlich die Einzelspuren (Standard: Spotify, Mikrofon, Discord,
+   Spiel & Rest). Welche Programme gerade erfasst werden, steht im Log („erfasse …“).
 4. **Tray + Config.** Rechtsklick auf das Symbol, alle Menüpunkte durchprobieren. In der
    Config z. B. `hotkey = "Ctrl+Alt+F8"` setzen und „Konfiguration neu laden“ klicken: Der
    Menüeintrag zeigt den neuen Hotkey, und der alte funktioniert nicht mehr.

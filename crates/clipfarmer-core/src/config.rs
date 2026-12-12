@@ -76,23 +76,61 @@ pub struct ClipConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct AudioConfig {
     pub enabled: bool,
-    /// Systemsound (WASAPI-Loopback eines Ausgabegeräts).
-    pub system: bool,
-    /// Teil des Namens des Ausgabegeräts, dessen Ton aufgenommen wird.
-    /// Leer = Standard-Ausgabegerät von Windows (folgt Gerätewechseln automatisch).
-    pub system_device: Option<String>,
-    /// Mikrofon aufnehmen.
-    pub microphone: bool,
-    /// Teil des Gerätenamens, z. B. "Yeti". Leer = Standard-Aufnahmegerät.
-    pub microphone_device: Option<String>,
-    /// Spur 1 = Systemsound + Mikrofon gemischt (hören alle Player/Discord),
-    /// dahinter die Einzelspuren. `false`: nur getrennte Spuren.
-    pub mix_microphone: bool,
+    /// Zusätzliche erste Spur "Gesamt" mit allen Spuren gemischt (hören alle
+    /// Player/Discord), dahinter die Einzelspuren.
+    pub mix_track: bool,
     /// AAC-Bitrate pro Spur in kbit/s.
     pub bitrate_kbps: u32,
     /// Ton gegenüber dem Bild verschieben (ms). Positiv = Ton später, negativ = früher.
     /// Gleicht feste Latenzen aus, z. B. von Audio-Software wie SteelSeries Sonar.
     pub offset_ms: i32,
+    /// Tonspuren in Clip-Reihenfolge.
+    pub tracks: Vec<TrackConfig>,
+}
+
+/// Eine Tonspur.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TrackConfig {
+    /// Spurname im Clip, z. B. "Discord".
+    pub name: String,
+    pub source: TrackSource,
+    /// Für microphone/system: Teil des Gerätenamens. Leer = Windows-Standardgerät.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    /// Für apps: Prozessnamen, z. B. ["Spotify.exe"].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TrackSource {
+    /// Programme nach Prozessname.
+    Apps,
+    /// Alle übrigen Programme mit Ton.
+    Rest,
+    Microphone,
+    /// Kompletter Ton eines Ausgabegeräts.
+    System,
+}
+
+impl TrackConfig {
+    fn new(name: &str, source: TrackSource, apps: &[&str]) -> Self {
+        TrackConfig {
+            name: name.into(),
+            source,
+            device: None,
+            apps: apps.iter().map(|s| s.to_string()).collect(),
+            enabled: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -176,16 +214,26 @@ impl Default for AudioConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            system: true,
-            system_device: None,
-            microphone: false,
-            microphone_device: None,
-            mix_microphone: true,
+            mix_track: true,
             bitrate_kbps: 160,
             offset_ms: 0,
+            tracks: vec![
+                TrackConfig::new("Spotify", TrackSource::Apps, &["Spotify.exe"]),
+                TrackConfig::new("Mikrofon", TrackSource::Microphone, &[]),
+                TrackConfig::new(
+                    "Discord",
+                    TrackSource::Apps,
+                    &["Discord.exe", "DiscordPTB.exe", "DiscordCanary.exe"],
+                ),
+                TrackConfig::new("Spiel & Rest", TrackSource::Rest, &[]),
+            ],
         }
     }
 }
+
+/// Prozesse von ClipFarmer selbst (auch die Vorschau in der Oberfläche) landen nie
+/// in der "Rest"-Spur.
+pub const OWN_PROCESSES: &[&str] = &["clipfarmer.exe", "clipfarmer-ui.exe"];
 
 
 impl fmt::Display for EncoderChoice {
@@ -260,7 +308,60 @@ impl Config {
         if self.general.hotkey.trim().is_empty() {
             bail!("general.hotkey darf nicht leer sein");
         }
+        let tracks = &self.audio.tracks;
+        if tracks.len() > 8 {
+            bail!("Höchstens 8 Tonspuren");
+        }
+        for (i, t) in tracks.iter().enumerate() {
+            if t.name.trim().is_empty() {
+                bail!("Tonspur {}: Name fehlt", i + 1);
+            }
+            if tracks[..i].iter().any(|o| o.name.trim().eq_ignore_ascii_case(t.name.trim())) {
+                bail!("Tonspur \"{}\" gibt es doppelt", t.name);
+            }
+            if t.source == TrackSource::Apps && t.apps.iter().all(|a| a.trim().is_empty()) {
+                bail!("Tonspur \"{}\": apps braucht mindestens einen Prozessnamen", t.name);
+            }
+        }
+        if tracks.iter().filter(|t| t.source == TrackSource::Rest).count() > 1 {
+            bail!("Höchstens eine Tonspur mit source = \"rest\"");
+        }
         Ok(())
+    }
+
+    /// Aktive Tonspuren als (Name, Quelle), in Clip-Reihenfolge.
+    pub fn audio_sources(&self) -> Vec<(String, crate::audio::Source)> {
+        use crate::audio::Source;
+        if !self.audio.enabled {
+            return Vec::new();
+        }
+        let active: Vec<&TrackConfig> = self.audio.tracks.iter().filter(|t| t.enabled).collect();
+        // "Rest" schließt alle Programme aus, die eine eigene Spur haben.
+        let mut excluded: Vec<String> = active
+            .iter()
+            .filter(|t| t.source == TrackSource::Apps)
+            .flat_map(|t| t.apps.iter().map(|a| a.trim().to_string()))
+            .filter(|a| !a.is_empty())
+            .collect();
+        excluded.extend(OWN_PROCESSES.iter().map(|s| s.to_string()));
+        let dev = |d: &Option<String>| d.as_ref().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        active
+            .iter()
+            .map(|t| {
+                let src = match t.source {
+                    TrackSource::Apps => Source::Apps(t.apps.iter().map(|a| a.trim().to_string()).collect()),
+                    TrackSource::Rest => Source::Rest(excluded.clone()),
+                    TrackSource::Microphone => Source::Microphone(dev(&t.device)),
+                    TrackSource::System => Source::SystemLoopback(dev(&t.device)),
+                };
+                (t.name.trim().to_string(), src)
+            })
+            .collect()
+    }
+
+    /// Als TOML (für die Einstellungen der Oberfläche).
+    pub fn to_toml(&self) -> Result<String> {
+        Ok(toml::to_string_pretty(self)?)
     }
 
     /// Speicherordner mit ersetzten %VARIABLEN%.
@@ -274,13 +375,6 @@ impl Config {
         self.clip.seconds_before + 2 * self.video.segment_seconds + 10
     }
 
-    pub fn audio_system(&self) -> bool {
-        self.audio.enabled && self.audio.system
-    }
-
-    pub fn audio_mic(&self) -> bool {
-        self.audio.enabled && self.audio.microphone
-    }
 }
 
 #[cfg(test)]
@@ -308,6 +402,33 @@ mod tests {
         assert_eq!(cfg.video.fps, 60);
         assert_eq!(cfg.clip.retrigger, Retrigger::Separate);
         assert_eq!(cfg.video.width, 1920);
+    }
+
+    #[test]
+    fn tracks_and_rest_exclusions() {
+        let cfg = Config::default();
+        let src = cfg.audio_sources();
+        assert_eq!(src.len(), 4);
+        match &src[3].1 {
+            crate::audio::Source::Rest(ex) => {
+                assert!(ex.iter().any(|e| e == "Spotify.exe"));
+                assert!(ex.iter().any(|e| e == "DiscordPTB.exe"));
+                assert!(ex.iter().any(|e| e == "clipfarmer-ui.exe"));
+            }
+            other => panic!("erwartet Rest, war {other:?}"),
+        }
+        let custom = Config::from_toml(
+            "[[audio.tracks]]\nname = \"Mic\"\nsource = \"microphone\"\ndevice = \"TONOR\"\n",
+        )
+        .unwrap();
+        assert_eq!(custom.audio.tracks.len(), 1);
+        assert!(Config::from_toml("[[audio.tracks]]\nname = \"A\"\nsource = \"apps\"\n").is_err());
+    }
+
+    #[test]
+    fn toml_roundtrip() {
+        let cfg = Config::default();
+        assert_eq!(Config::from_toml(&cfg.to_toml().unwrap()).unwrap(), cfg);
     }
 
     #[test]

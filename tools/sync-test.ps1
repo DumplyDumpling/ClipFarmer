@@ -10,7 +10,8 @@
   ClipFarmer darf währenddessen NICHT schon laufen (Einzelinstanz).
 
 .PARAMETER SystemDevice
-  Optional: Teil des Ausgabegeräte-Namens für audio.system_device (z. B. "G435").
+  Optional: Teil des Ausgabegeräte-Namens (z. B. "Realtek"). Dann wird eine Spur mit
+  source = "system" gemessen statt der Programm-Spur "rest".
 
 .EXAMPLE
   .\tools\sync-test.ps1
@@ -36,7 +37,9 @@ Write-Host "Erzeuge Testvideo …"
     -f lavfi -i "aevalsrc='if(lt(mod(t,1),0.1),0.3*sin(2*PI*1000*t),0)':s=48000:d=30" `
     -c:v libx264 -preset ultrafast -crf 18 -c:a aac -shortest "$work\sync.mkv"
 
-$dev = if ($SystemDevice) { "system_device = `"$SystemDevice`"" } else { "" }
+# Ohne -SystemDevice landet der Testplayer (ffplay) in der "rest"-Spur (Process Loopback),
+# mit -SystemDevice wird der komplette Ton dieses Ausgabegeräts gemessen.
+$track = if ($SystemDevice) { "source = `"system`"`ndevice = `"$SystemDevice`"" } else { "source = `"rest`"" }
 @"
 [general]
 notification = "none"
@@ -46,7 +49,10 @@ seconds_before = 10
 seconds_after = 5
 output_dir = '$work\clips'
 [audio]
-$dev
+mix_track = false
+[[audio.tracks]]
+name = "Test"
+$track
 "@ | Set-Content -Encoding utf8 "$work\config.toml"
 
 Write-Host "Starte ClipFarmer und Testvideo (ca. 40 s) …"

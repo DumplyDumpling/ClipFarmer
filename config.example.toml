@@ -53,28 +53,45 @@
 # Höchstlänge eines verlängerten Clips in Sekunden
 # max_clip_seconds = 300
 
+
 [audio]
 # enabled = true
-# Systemsound (alles, was über das Ausgabegerät läuft)
-# system = true
-# Teil des Namens des Ausgabegeräts. Leer = Windows-Standardgerät (folgt Gerätewechseln).
-# Mit SteelSeries Sonar: hier das ECHTE Headset eintragen (z. B. "G435"), denn das
-# Standardgerät "Sonar - Gaming" enthält nur den Spiel-Kanal, nicht Chat/Discord.
-# Namen anzeigen:  clipfarmer.exe --list-audio-devices
-# system_device = "G435"
-# Mikrofon aufnehmen
-# microphone = false
-# Teil des Mikrofon-Namens, z. B. "Yeti". Leer = Standard-Aufnahmegerät von Windows.
-# microphone_device = "Yeti"
-# true: Tonspur 1 = Systemsound + Mikrofon gemischt (das hören alle Player und Discord),
-#       danach Systemsound und Mikrofon noch einmal einzeln (zum späteren Schneiden).
-# false: nur die getrennten Spuren (viele Player spielen dann nur Spur 1 = ohne Mikrofon).
-# mix_microphone = true
+# Zusätzliche erste Tonspur "Gesamt" mit allen Spuren gemischt. Die meisten Player
+# und Discord spielen nur Spur 1 ab; die Einzelspuren folgen dahinter (zum Schneiden).
+# mix_track = true
 # AAC-Bitrate pro Spur in kbit/s
 # bitrate_kbps = 160
 
 # Ton gegenüber dem Bild verschieben, in Millisekunden (positiv = Ton später, negativ = früher).
-# Für feste Latenzen von Audio-Software. Beispiel SteelSeries Sonar mit system_device = echtes
-# Ausgabegerät: Sonar verzögert den Ton um ca. 120 ms → offset_ms = -120.
+# Für feste Latenzen von Audio-Software (z. B. SteelSeries Sonar: ca. -120).
 # Messen mit:  tools\sync-test.ps1
 # offset_ms = 0
+
+# Tonspuren, in dieser Reihenfolge im Clip. Steht hier mindestens eine [[audio.tracks]],
+# ersetzt die Liste die Standardspuren komplett. Quellen:
+#   source = "apps"        Programme nach Prozessname (samt Unterprozessen), Liste in apps
+#   source = "rest"        alle anderen Programme mit Ton (Spiel, Browser, …) außer denen
+#                          aus "apps"-Spuren. Höchstens eine solche Spur.
+#   source = "microphone"  Mikrofon; device = Teil des Gerätenamens, leer = Windows-Standard
+#   source = "system"      kompletter Ton eines Ausgabegeräts (wie früher; enthält alles)
+# enabled = false schaltet eine Spur ab, ohne sie zu löschen.
+# Gerätenamen anzeigen:  clipfarmer.exe --list-audio-devices
+#
+# Standard:
+# [[audio.tracks]]
+# name = "Spotify"
+# source = "apps"
+# apps = ["Spotify.exe"]
+#
+# [[audio.tracks]]
+# name = "Mikrofon"
+# source = "microphone"
+#
+# [[audio.tracks]]
+# name = "Discord"
+# source = "apps"
+# apps = ["Discord.exe", "DiscordPTB.exe", "DiscordCanary.exe"]
+#
+# [[audio.tracks]]
+# name = "Spiel & Rest"
+# source = "rest"

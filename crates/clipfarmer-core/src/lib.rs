@@ -15,6 +15,7 @@ pub mod engine;
 pub mod events;
 pub mod ffmpeg;
 pub mod paths;
+pub mod procaudio;
 pub mod recorder;
 pub mod ringbuffer;
 

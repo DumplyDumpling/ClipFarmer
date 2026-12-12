@@ -212,7 +212,7 @@ fn save(ctx: &ClipContext, p: &Pending, counter: u32) -> Result<SavedClip> {
         for (i, t) in ctx.tracks.iter().enumerate() {
             let out = work.join(format!("audio{i}.pcm"));
             t.render(v_start - off, v_end - off, &out)?;
-            audio_inputs.push((out, t.source.title()));
+            audio_inputs.push((out, t.name.clone()));
         }
 
         let out_dir = cfg.output_dir();
@@ -231,16 +231,15 @@ fn save(ctx: &ClipContext, p: &Pending, counter: u32) -> Result<SavedClip> {
         }
         // Ausgabespuren: (Quelle für -map, Titel)
         let mut tracks: Vec<(String, String)> = Vec::new();
-        if cfg.audio.mix_microphone && audio_inputs.len() >= 2 {
-            // Viele Player (und Discord) spielen nur Spur 1 → dort beides gemischt.
-            // normalize=0: Pegel nicht halbieren, so klingt es wie live gehört.
+        if cfg.audio.mix_track && audio_inputs.len() >= 2 {
+            // Viele Player (und Discord) spielen nur Spur 1 → dort alles gemischt.
+            // normalize=0: Pegel nicht teilen, so klingt es wie live gehört.
             let ins: String = (1..=audio_inputs.len()).map(|i| format!("[{i}:a]")).collect();
             cmd.arg("-filter_complex").arg(format!(
                 "{ins}amix=inputs={}:duration=first:normalize=0[mix]",
                 audio_inputs.len()
             ));
-            let title = audio_inputs.iter().map(|(_, t)| *t).collect::<Vec<_>>().join(" + ");
-            tracks.push(("[mix]".into(), title));
+            tracks.push(("[mix]".into(), "Gesamt".into()));
         }
         for (i, (_, title)) in audio_inputs.iter().enumerate() {
             tracks.push((format!("{}:a:0", i + 1), title.to_string()));

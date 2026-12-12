@@ -9,7 +9,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, Sender};
 
-use crate::audio::{AudioTrack, Source};
+use crate::audio::AudioTrack;
 use crate::clip::{ClipContext, Clipper};
 use crate::config::Config;
 use crate::encoder::{self, Pipeline};
@@ -70,14 +70,9 @@ impl Engine {
         // Audio-Puffer etwas länger halten als Video: Clips beginnen am Keyframe davor.
         let keep_audio = cfg.buffer_seconds() + cfg.video.segment_seconds + 5;
         let mut tracks = Vec::new();
-        let nonempty = |s: &Option<String>| s.clone().filter(|s| !s.trim().is_empty());
-        if cfg.audio_system() {
-            let src = Source::SystemLoopback(nonempty(&cfg.audio.system_device));
-            tracks.push(AudioTrack::start(src, audio_dir.clone(), keep_audio, ring.clone())?);
-        }
-        if cfg.audio_mic() {
-            let src = Source::Microphone(nonempty(&cfg.audio.microphone_device));
-            tracks.push(AudioTrack::start(src, audio_dir.clone(), keep_audio, ring.clone())?);
+        for (i, (name, src)) in cfg.audio_sources().into_iter().enumerate() {
+            let dir = audio_dir.join(format!("t{i}"));
+            tracks.push(AudioTrack::start(name, src, dir, keep_audio, ring.clone())?);
         }
         let tracks = Arc::new(tracks);
 
@@ -141,7 +136,7 @@ impl Engine {
             audio_devices: self
                 .tracks
                 .iter()
-                .map(|t| (t.source.title().to_string(), t.device_name()))
+                .map(|t| (t.name.clone(), t.device_name()))
                 .collect(),
         }
     }
