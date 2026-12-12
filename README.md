@@ -380,7 +380,7 @@ das Log in `%LOCALAPPDATA%\ClipFarmer\clipfarmer.log`.
    - Das gelbe Feld in einen Discord-Chat ziehen. Alternativ „Kopieren“ und in Discord Strg+V.
    - Einstellungen: Hotkey neu aufnehmen und speichern. Die Statusleiste zeigt den neuen Hotkey.
    - Eine ungültige Eingabe (z. B. zwei Spuren mit gleichem Namen) wird mit Meldung abgelehnt.
-   - Automatisch: `cargo run -p clipfarmer-core --example export_test --release -- <clip.mp4>`
+   - Automatisch: `cargo run -p clipfarmer-core --example export_test --release -- <clip.mp4> <zielordner>`
      prüft Einlesen, Vorschaubild, Schnell-Schnitt und Discord-Export.
 
 ---
