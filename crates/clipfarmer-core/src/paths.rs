@@ -68,12 +68,11 @@ pub fn find_ffmpeg(configured: Option<&Path>) -> Result<PathBuf> {
         bail!("general.ffmpeg_path zeigt auf keine Datei: {}", p.display());
     }
     let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent() {
             candidates.push(dir.join("ffmpeg.exe"));
             candidates.push(dir.join("ffmpeg").join("ffmpeg.exe"));
         }
-    }
     if let Some(path) = std::env::var_os("PATH") {
         candidates.extend(std::env::split_paths(&path).map(|d| d.join("ffmpeg.exe")));
     }
@@ -83,13 +82,12 @@ pub fn find_ffmpeg(configured: Option<&Path>) -> Result<PathBuf> {
     candidates.push(local.join(r"Microsoft\WinGet\Links\ffmpeg.exe"));
     if let Ok(rd) = std::fs::read_dir(local.join(r"Microsoft\WinGet\Packages")) {
         for e in rd.flatten() {
-            if e.file_name().to_string_lossy().starts_with("Gyan.FFmpeg") {
-                if let Ok(inner) = std::fs::read_dir(e.path()) {
+            if e.file_name().to_string_lossy().starts_with("Gyan.FFmpeg")
+                && let Ok(inner) = std::fs::read_dir(e.path()) {
                     for i in inner.flatten() {
                         candidates.push(i.path().join(r"bin\ffmpeg.exe"));
                     }
                 }
-            }
         }
     }
     for c in candidates {

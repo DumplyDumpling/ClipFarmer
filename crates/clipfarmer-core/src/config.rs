@@ -17,6 +17,7 @@ pub const EXAMPLE_CONFIG: &str = include_str!("../../../config.example.toml");
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
+#[derive(Default)]
 pub struct Config {
     pub general: GeneralConfig,
     pub video: VideoConfig,
@@ -182,16 +183,6 @@ impl Default for AudioConfig {
     }
 }
 
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            general: GeneralConfig::default(),
-            video: VideoConfig::default(),
-            clip: ClipConfig::default(),
-            audio: AudioConfig::default(),
-        }
-    }
-}
 
 impl fmt::Display for EncoderChoice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -234,7 +225,7 @@ impl Config {
         if v.width < 320 || v.height < 240 || v.width > 7680 || v.height > 4320 {
             bail!("video.width/height außerhalb von 320x240 … 7680x4320");
         }
-        if v.width % 2 != 0 || v.height % 2 != 0 {
+        if !v.width.is_multiple_of(2) || !v.height.is_multiple_of(2) {
             bail!("video.width und video.height müssen gerade Zahlen sein");
         }
         if !(1..=240).contains(&v.fps) {

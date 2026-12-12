@@ -542,7 +542,7 @@ fn run_stream(
                     } else {
                         let pcm = std::slice::from_raw_parts(data, len);
                         if tracing::enabled!(tracing::Level::DEBUG) {
-                            for smp in pcm.chunks_exact(2) {
+                            for smp in pcm.as_chunks::<2>().0 {
                                 stat_peak = stat_peak.max(i16::from_le_bytes([smp[0], smp[1]]).saturating_abs());
                             }
                         }
@@ -567,14 +567,12 @@ fn run_stream(
                 writer.prune(floor);
                 // Ausgabegerät gewechselt (z. B. Kopfhörer statt Lautsprecher)? Dann neu öffnen,
                 // sonst würde der Loopback weiter das alte, stumme Gerät aufnehmen.
-                if follows_default {
-                    if let Ok(dev) = find_device(en, source) {
-                        if device_id(&dev) != s.device_id {
+                if follows_default
+                    && let Ok(dev) = find_device(en, source)
+                        && device_id(&dev) != s.device_id {
                             tracing::info!("{}: Standardgerät gewechselt", source.title());
                             return Ok(());
                         }
-                    }
-                }
             }
         }
         Ok(())

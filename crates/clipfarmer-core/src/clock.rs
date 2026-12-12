@@ -87,7 +87,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(50));
         let b = now();
         let d = b - a;
-        assert!(d >= 45 * TICKS_PER_MS && d < 500 * TICKS_PER_MS, "delta {d}");
+        assert!((45 * TICKS_PER_MS..500 * TICKS_PER_MS).contains(&d), "delta {d}");
     }
 
     #[test]

@@ -46,14 +46,13 @@ pub(crate) fn accept(pending: &mut Vec<Pending>, req: ClipRequest, cfg: &Config)
     let before = cfg.clip.seconds_before as i64 * TICKS_PER_SEC;
     let after = cfg.clip.seconds_after as i64 * TICKS_PER_SEC;
     let max = cfg.clip.max_clip_seconds as i64 * TICKS_PER_SEC;
-    if cfg.clip.retrigger == Retrigger::Extend {
-        if let Some(p) = pending.iter_mut().rev().find(|p| req.at <= p.end) {
+    if cfg.clip.retrigger == Retrigger::Extend
+        && let Some(p) = pending.iter_mut().rev().find(|p| req.at <= p.end) {
             let new_end = (req.at + after).min(p.start + max).max(p.end);
             p.end = new_end;
             p.last_at = req.at;
             return Accepted::Extended { save_in: new_end - req.at };
         }
-    }
     let p = Pending { last_at: req.at, start: req.at - before, end: req.at + after, first: req, pin: None };
     let save_in = p.end - p.last_at;
     pending.push(p);

@@ -458,6 +458,13 @@ fn main() {
         return;
     }
 
+    // Zuerst prüfen: eine zweite Instanz darf das Log der ersten nicht anfassen.
+    let Some(_instance) = winutil::SingleInstance::acquire() else {
+        eprintln!("ClipFarmer läuft bereits.");
+        winutil::message_box("ClipFarmer", "ClipFarmer läuft bereits (Symbol im Infobereich der Taskleiste).", false);
+        return;
+    };
+
     let config_path = args.config.clone().unwrap_or_else(paths::default_config_path);
     let cfg = match Config::load_or_create(&config_path) {
         Ok(c) => c,
@@ -469,11 +476,6 @@ fn main() {
     };
     init_logging(&cfg.general.log_level, args.console);
     tracing::info!("ClipFarmer {} – Konfiguration: {}", env!("CARGO_PKG_VERSION"), config_path.display());
-
-    let Some(_instance) = winutil::SingleInstance::acquire() else {
-        winutil::message_box("ClipFarmer", "ClipFarmer läuft bereits (Symbol im Infobereich der Taskleiste).", false);
-        return;
-    };
 
     if let Err(e) = run(args, cfg, config_path) {
         tracing::error!("{e:#}");
