@@ -56,10 +56,109 @@ fn job_handle() -> Option<isize> {
 
 /// Basis-Kommando: verstecktes Fenster, kein Banner, keine Rückfragen.
 pub fn command(ffmpeg: &Path, priority: Priority) -> Command {
-    let mut cmd = Command::new(ffmpeg);
-    cmd.creation_flags(CREATE_NO_WINDOW | priority_flag(priority));
+    let mut cmd = command_plain(ffmpeg, priority);
     cmd.args(["-hide_banner", "-nostats"]);
     cmd
+}
+
+/// Wie [`command`], aber ohne FFmpeg-spezifische Argumente (z. B. für ffprobe).
+pub fn command_plain(exe: &Path, priority: Priority) -> Command {
+    let mut cmd = Command::new(exe);
+    cmd.creation_flags(CREATE_NO_WINDOW | priority_flag(priority));
+    cmd
+}
+
+/// Führt das Programm aus und liefert stdout (z. B. JSON von ffprobe).
+pub fn output(mut cmd: Command, timeout: Duration) -> Result<Vec<u8>> {
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = spawn(&mut cmd)?;
+    let mut out_pipe = child.stdout.take().expect("stdout piped");
+    let mut err_pipe = child.stderr.take().expect("stderr piped");
+    let out_reader = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = out_pipe.read_to_end(&mut v);
+        v
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = err_pipe.read_to_string(&mut s);
+        s
+    });
+    let status = wait_timeout(&mut child, timeout)?;
+    let out = out_reader.join().unwrap_or_default();
+    let err = err_reader.join().unwrap_or_default();
+    if !status {
+        bail!("{}", tail(&err, 2));
+    }
+    Ok(out)
+}
+
+/// FFmpeg mit Fortschrittsmeldung: `cmd` darf `-progress` nicht selbst setzen.
+/// `on_progress` bekommt die bisher geschriebene Ausgabedauer in Sekunden.
+/// `cancel` bricht ab (Prozess wird beendet, Ergebnis = Fehler "abgebrochen").
+pub fn run_progress(
+    mut cmd: Command,
+    timeout: Duration,
+    cancel: &std::sync::atomic::AtomicBool,
+    mut on_progress: impl FnMut(f64),
+) -> Result<Finished> {
+    use std::io::BufRead;
+    cmd.args(["-progress", "pipe:1"]);
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = spawn(&mut cmd)?;
+    let out_pipe = child.stdout.take().expect("stdout piped");
+    let mut err_pipe = child.stderr.take().expect("stderr piped");
+    let (tx, rx) = std::sync::mpsc::channel::<f64>();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(out_pipe).lines().map_while(Result::ok) {
+            if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.trim().parse::<f64>().ok()) {
+                let _ = tx.send(us / 1e6);
+            }
+        }
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = err_pipe.read_to_string(&mut s);
+        s
+    });
+    let start = Instant::now();
+    let ok = loop {
+        while let Ok(t) = rx.try_recv() {
+            on_progress(t);
+        }
+        if let Some(st) = child.try_wait()? {
+            break st.success();
+        }
+        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("abgebrochen");
+        }
+        if start.elapsed() > timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("FFmpeg hat nach {} s nicht geantwortet", timeout.as_secs());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let stderr = err_reader.join().unwrap_or_default();
+    Ok(Finished { success: ok, stderr })
+}
+
+/// Wartet auf das Prozessende; `true` = erfolgreich. Nach `timeout` wird beendet.
+fn wait_timeout(child: &mut Child, timeout: Duration) -> Result<bool> {
+    let start = Instant::now();
+    loop {
+        if let Some(st) = child.try_wait()? {
+            return Ok(st.success());
+        }
+        if start.elapsed() > timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("Zeitüberschreitung nach {} s", timeout.as_secs());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// Startet den Prozess und hängt ihn an das Job-Objekt.

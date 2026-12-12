@@ -17,10 +17,12 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use clipfarmer_core::config::Notification;
+use clipfarmer_core::ipc::{self, Request, Response, TrackStatus};
 use clipfarmer_core::{ClipRequest, Config, Engine, EngineEvent, Trigger, paths};
 use crossbeam_channel::{Receiver, Sender};
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use tray_icon::TrayIconEvent;
 use tray_icon::menu::{MenuEvent, MenuId};
 use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG, TranslateMessage};
 
@@ -31,6 +33,9 @@ enum AppMsg {
     Menu(MenuId),
     Engine(EngineEvent),
     EngineStarted(Result<Engine, String>),
+    /// Anfrage der Oberfläche über die Pipe; Antwort über den Kanal.
+    Ipc(Request, Sender<Response>),
+    OpenUi,
     Quit,
 }
 
@@ -150,6 +155,9 @@ struct App {
     pending_clips: u32,
     recording_label: Option<String>,
     last_hotkey: Option<Instant>,
+    clips_saved: u32,
+    last_clip: Option<String>,
+    last_error: Option<String>,
 }
 
 impl App {
@@ -258,13 +266,76 @@ impl App {
                     }
                 }
             }
+            AppMsg::Ipc(req, reply) => {
+                let resp = self.handle_ipc(req);
+                let _ = reply.send(resp);
+            }
+            AppMsg::OpenUi => open_ui(),
             AppMsg::Quit => self.quitting = true,
         }
     }
 
+    fn handle_ipc(&mut self, req: Request) -> Response {
+        match req {
+            Request::Status => Response { ok: true, error: None, status: Some(self.status()) },
+            Request::Clip => {
+                self.handle(AppMsg::Clip(ClipRequest::now(Trigger::Tray)));
+                Response::ok()
+            }
+            Request::Reload => match self.reload_config() {
+                Ok(()) => Response::ok(),
+                Err(e) => Response::err(e),
+            },
+            Request::Quit => {
+                tracing::info!("Beenden über die Oberfläche");
+                self.quitting = true;
+                Response::ok()
+            }
+        }
+    }
+
+    fn status(&self) -> ipc::Status {
+        let (state, text) = if self.pending_clips > 0 {
+            ("clipping", "Clip wird aufgenommen …".to_string())
+        } else if let Some(l) = &self.recording_label {
+            ("recording", l.clone())
+        } else if self.starting {
+            ("starting", "Startet …".to_string())
+        } else if self.restarting {
+            ("restarting", "Aufnahme startet neu …".to_string())
+        } else {
+            ("problem", "Aufnahme läuft nicht".to_string())
+        };
+        let mut s = ipc::Status {
+            state: state.into(),
+            text,
+            width: self.cfg.video.width,
+            height: self.cfg.video.height,
+            fps: self.cfg.video.fps,
+            seconds_before: self.cfg.clip.seconds_before,
+            seconds_after: self.cfg.clip.seconds_after,
+            pending_clips: self.pending_clips,
+            hotkey: if self.hotkey.is_some() { self.cfg.general.hotkey.clone() } else { String::new() },
+            clips_saved: self.clips_saved,
+            last_clip: self.last_clip.clone(),
+            last_error: self.last_error.clone(),
+            output_dir: self.cfg.output_dir().to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        if let Some(e) = &self.engine {
+            let st = e.status();
+            s.encoder = st.encoder;
+            s.buffered_secs = st.buffered_secs;
+            s.tracks = st.audio_devices.into_iter().map(|(name, device)| TrackStatus { name, device }).collect();
+        }
+        s
+    }
+
     fn handle_menu(&mut self, id: MenuId) {
         let t = &self.tray;
-        if id == t.id_clip {
+        if id == t.id_ui {
+            open_ui();
+        } else if id == t.id_clip {
             self.handle(AppMsg::Clip(ClipRequest::now(Trigger::Tray)));
         } else if id == t.id_folder {
             winutil::open_folder(&self.cfg.output_dir());
@@ -273,18 +344,19 @@ impl App {
         } else if id == t.id_log {
             winutil::open_text(&paths::data_dir().join("clipfarmer.log"));
         } else if id == t.id_reload {
-            self.reload_config();
+            if let Err(e) = self.reload_config() {
+                notify::info(self.notification(), "ClipFarmer", &e);
+            }
         } else if id == t.id_quit {
             tracing::info!("Beenden über das Tray-Menü");
             self.quitting = true;
         }
     }
 
-    fn reload_config(&mut self) {
+    fn reload_config(&mut self) -> Result<(), String> {
         if self.starting {
             tracing::info!("Neu laden übersprungen: Aufnahme startet gerade");
-            notify::info(self.notification(), "ClipFarmer", "Startet gerade – bitte gleich noch einmal neu laden.");
-            return;
+            return Err("Startet gerade – bitte gleich noch einmal neu laden.".into());
         }
         match Config::load_or_create(&self.config_path) {
             Ok(cfg) => {
@@ -293,10 +365,12 @@ impl App {
                 self.cfg = cfg;
                 self.register_hotkey();
                 self.start_engine();
+                Ok(())
             }
             Err(e) => {
                 tracing::error!("{e:#}");
                 notify::error(self.notification(), "Konfiguration fehlerhaft", &format!("{e:#}"));
+                Err(format!("{e:#}"))
             }
         }
     }
@@ -322,6 +396,9 @@ impl App {
             }
             EngineEvent::ClipSaved(s) => {
                 self.pending_clips = self.pending_clips.saturating_sub(1);
+                self.clips_saved += 1;
+                self.last_clip = Some(s.path.to_string_lossy().into_owned());
+                self.last_error = None;
                 let name = s.path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
                 let mut text = format!(
                     "{name}\n{:.0} s ({:.0} s davor + {:.0} s danach) · {:.0} MB",
@@ -337,15 +414,32 @@ impl App {
             }
             EngineEvent::ClipFailed { reason } => {
                 self.pending_clips = self.pending_clips.saturating_sub(1);
+                self.last_error = Some(reason.clone());
                 notify::error(n, "Clip fehlgeschlagen", &reason);
             }
             EngineEvent::Fatal { reason } => {
                 self.recording_label = None;
                 self.restarting = false;
+                self.last_error = Some(reason.clone());
                 notify::error(n, "Aufnahme gestoppt", &reason);
             }
         }
         self.refresh_tray();
+    }
+}
+
+/// Startet die Oberfläche (liegt neben clipfarmer.exe). Läuft sie schon, holt sie
+/// sich selbst in den Vordergrund (Einzelinstanz der Oberfläche).
+fn open_ui() {
+    let Some(ui) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("clipfarmer-ui.exe"))) else {
+        return;
+    };
+    if !ui.is_file() {
+        winutil::message_box("ClipFarmer", &format!("Oberfläche nicht gefunden:\n{}", ui.display()), true);
+        return;
+    }
+    if let Err(e) = std::process::Command::new(&ui).spawn() {
+        tracing::error!("Oberfläche starten: {e}");
     }
 }
 
@@ -363,6 +457,20 @@ fn run(args: Args, cfg: Config, config_path: PathBuf) -> Result<()> {
     }));
     let w = waker.clone();
     MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| w.send(AppMsg::Menu(e.id)))));
+    let w = waker.clone();
+    TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
+        if matches!(e, TrayIconEvent::DoubleClick { .. }) {
+            w.send(AppMsg::OpenUi);
+        }
+    }));
+
+    // Oberfläche: Anfragen über die Pipe im Hauptthread beantworten.
+    let w = waker.clone();
+    ipc::serve(move |req| {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        w.send(AppMsg::Ipc(req, tx));
+        rx.recv_timeout(Duration::from_secs(15)).unwrap_or_else(|_| Response::err("Keine Antwort (beschäftigt)"))
+    })?;
 
     // Ereignisse aus dem Kern weiterreichen (ein Kanal für alle Engine-Neustarts).
     let (events_tx, events_rx) = crossbeam_channel::unbounded::<EngineEvent>();
@@ -406,6 +514,9 @@ fn run(args: Args, cfg: Config, config_path: PathBuf) -> Result<()> {
         pending_clips: 0,
         recording_label: None,
         last_hotkey: None,
+        clips_saved: 0,
+        last_clip: None,
+        last_error: None,
     };
     app.register_hotkey();
     app.start_engine();
@@ -463,7 +574,7 @@ fn main() {
         for d in clipfarmer_core::audio::list_devices(false) {
             println!("  {d}");
         }
-        println!("Aufnahmegeräte (für audio.microphone_device):");
+        println!("Aufnahmegeräte (für Tonspuren mit source = \"microphone\"):");
         for d in clipfarmer_core::audio::list_devices(true) {
             println!("  {d}");
         }

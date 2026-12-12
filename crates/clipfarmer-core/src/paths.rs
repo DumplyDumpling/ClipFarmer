@@ -102,6 +102,16 @@ pub fn find_ffmpeg(configured: Option<&Path>) -> Result<PathBuf> {
     )
 }
 
+/// ffprobe.exe liegt bei allen üblichen FFmpeg-Builds neben ffmpeg.exe.
+pub fn ffprobe_for(ffmpeg: &Path) -> PathBuf {
+    ffmpeg.with_file_name("ffprobe.exe")
+}
+
+/// %LOCALAPPDATA%\ClipFarmer\thumbs – Vorschaubilder der Bibliothek.
+pub fn thumbs_dir() -> PathBuf {
+    data_dir().join("thumbs")
+}
+
 /// canonicalize liefert unter Windows `\\?\C:\…`; das mögen manche Programme nicht.
 fn strip_verbatim(p: PathBuf) -> PathBuf {
     let s = p.to_string_lossy();

@@ -1,0 +1,71 @@
+/* Absichtlich schlicht ("Windows XP"): erst Funktion, Design kommt später. */
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  font: 13px "Segoe UI", Tahoma, sans-serif;
+  background: #ece9d8; color: #000;
+  display: flex; flex-direction: column;
+}
+button, select, input { font: inherit; }
+button { padding: 3px 10px; }
+.hidden { display: none !important; }
+.muted { color: #555; }
+.small { font-size: 11px; }
+.spacer { flex: 1; }
+.row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 4px 0; }
+.col { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+fieldset { border: 1px solid #a0a0a0; margin: 6px 0; padding: 6px 8px; background: #f5f4ee; }
+legend { font-weight: bold; }
+
+#toolbar { display: flex; gap: 4px; padding: 4px; background: #d6d3c4; border-bottom: 1px solid #999; }
+.tab.active { font-weight: bold; background: #fff; }
+
+.view { flex: 1; min-height: 0; overflow: auto; padding: 6px; }
+#view-library { display: flex; gap: 6px; }
+#games { width: 210px; background: #fff; border: 1px solid #999; overflow: auto; }
+.pane-title { background: #d6d3c4; padding: 3px 6px; font-weight: bold; }
+#game-list { list-style: none; margin: 0; padding: 0; }
+#game-list li { padding: 3px 8px; cursor: pointer; }
+#game-list li.sel { background: #316ac5; color: #fff; }
+#library-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+#grid {
+  flex: 1; overflow: auto; background: #fff; border: 1px solid #999; padding: 6px;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; align-content: start;
+}
+.card { border: 1px solid #aaa; background: #f8f8f8; cursor: pointer; user-select: none; }
+.card:hover { border-color: #316ac5; background: #eef3ff; }
+.card .thumb { width: 100%; aspect-ratio: 16/9; background: #222; display: block; object-fit: cover; }
+.card .meta { padding: 3px 5px; }
+.card .title { font-weight: bold; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card .handle { float: right; }
+
+#ed-body { display: flex; gap: 8px; }
+#ed-left { flex: 1; min-width: 0; }
+#ed-right { width: 360px; }
+#video { width: 100%; max-height: 60vh; background: #000; display: block; }
+.trim { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.trim input { width: 80px; }
+#trim-bar { position: relative; height: 18px; background: #ccc; border: 1px solid #888; margin: 6px 0; cursor: pointer; }
+#trim-sel { position: absolute; top: 0; bottom: 0; background: #7fb2f0; }
+#trim-pos { position: absolute; top: -2px; bottom: -2px; width: 2px; background: #c00; }
+#ed-tracks td { padding: 2px 4px; }
+#ed-tracks input[type=range] { width: 110px; }
+progress { width: 220px; }
+.handle { border: 1px dashed #555; background: #fffbe0; padding: 3px 8px; cursor: grab; user-select: none; }
+.handle.big { padding: 10px 14px; font-weight: bold; }
+
+#settings-form fieldset { max-width: 1000px; }
+#settings-form .f { display: grid; grid-template-columns: 260px 1fr; gap: 8px; align-items: center; margin: 3px 0; }
+#settings-form .f > :nth-child(2) { justify-self: start; }
+#settings-form .f > input[type=text], #settings-form .f > input[type=number], #settings-form .f > select { min-width: 300px; }
+#settings-form .hint { font-size: 11px; color: #555; margin-top: -4px; }
+#tracks-table { border-collapse: collapse; width: 100%; }
+#tracks-table th, #tracks-table td { border: 1px solid #bbb; padding: 3px; text-align: left; vertical-align: top; }
+#tracks-table input[type=text] { width: 100%; }
+.sticky { position: sticky; bottom: 0; background: #ece9d8; padding: 6px 0; border-top: 1px solid #999; }
+
+#statusbar { padding: 3px 8px; background: #d6d3c4; border-top: 1px solid #999; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#statusbar .sep { color: #888; margin: 0 4px; }
+#st-dot { color: #888; }
+#st-dot.recording { color: #d00; }
+#st-dot.clipping { color: #e80; }

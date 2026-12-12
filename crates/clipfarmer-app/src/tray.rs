@@ -18,6 +18,7 @@ pub struct Tray {
     icon: TrayIcon,
     status_item: MenuItem,
     clip_item: MenuItem,
+    pub id_ui: MenuId,
     pub id_clip: MenuId,
     pub id_folder: MenuId,
     pub id_config: MenuId,
@@ -64,6 +65,7 @@ impl Tray {
     pub fn new(hotkey: &str) -> Result<Self> {
         let menu = Menu::new();
         let status_item = MenuItem::new("Startet …", false, None);
+        let ui = MenuItem::new("Übersicht öffnen", true, None);
         let clip_item = MenuItem::new(format!("Clip speichern ({hotkey})"), true, None);
         let folder = MenuItem::new("Clip-Ordner öffnen", true, None);
         let config = MenuItem::new("Konfiguration bearbeiten", true, None);
@@ -73,6 +75,7 @@ impl Tray {
         menu.append_items(&[
             &status_item,
             &PredefinedMenuItem::separator(),
+            &ui,
             &clip_item,
             &folder,
             &PredefinedMenuItem::separator(),
@@ -89,6 +92,7 @@ impl Tray {
             .build()?;
         Ok(Tray {
             icon,
+            id_ui: ui.id().clone(),
             id_clip: clip_item.id().clone(),
             id_folder: folder.id().clone(),
             id_config: config.id().clone(),

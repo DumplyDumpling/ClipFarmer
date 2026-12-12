@@ -257,7 +257,13 @@ fn save(ctx: &ClipContext, p: &Pending, counter: u32) -> Result<SavedClip> {
             cmd.arg(format!("-metadata:s:a:{i}")).arg(format!("handler_name={title}"));
             cmd.arg(format!("-disposition:a:{i}")).arg(if i == 0 { "default" } else { "0" });
         }
-        cmd.args(["-t", &format!("{dur:.3}"), "-movflags", "+faststart", "-f", "mp4"]);
+        // Spiel im Vordergrund beim Auslösen; eigenes MP4-Tag "game" (use_metadata_tags).
+        let game = p.first.foreground.as_ref().and_then(|f| f.game_name());
+        if let Some(g) = &game {
+            cmd.arg("-metadata").arg(format!("game={g}"));
+        }
+        cmd.args(["-metadata", "encoder_app=ClipFarmer"]);
+        cmd.args(["-t", &format!("{dur:.3}"), "-movflags", "+faststart+use_metadata_tags", "-f", "mp4"]);
         cmd.arg(&part_path);
         let seg_paths: Vec<PathBuf> = segs.iter().map(|s| s.path.clone()).collect();
         let res = ffmpeg::run_fed(cmd, Duration::from_secs(120), move |mut stdin| {
@@ -284,6 +290,7 @@ fn save(ctx: &ClipContext, p: &Pending, counter: u32) -> Result<SavedClip> {
             truncated,
             audio_tracks: tracks.len(),
             size_bytes,
+            game,
         })
     })();
     let _ = std::fs::remove_dir_all(&work);
@@ -297,7 +304,7 @@ mod tests {
     use chrono::Local;
 
     fn req(at_secs: i64) -> ClipRequest {
-        ClipRequest { at: at_secs * TICKS_PER_SEC, wall: Local::now(), trigger: Trigger::Hotkey }
+        ClipRequest { at: at_secs * TICKS_PER_SEC, wall: Local::now(), trigger: Trigger::Hotkey, foreground: None }
     }
 
     #[test]

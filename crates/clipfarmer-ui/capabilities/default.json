@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Hauptfenster: Standardrechte plus eigene Befehle",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

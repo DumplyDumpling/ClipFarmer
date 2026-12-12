@@ -1,0 +1,625 @@
+// ClipFarmer-Oberfläche – reine Funktion, Design folgt später.
+'use strict';
+
+const { invoke, convertFileSrc } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+const $ = (id) => document.getElementById(id);
+
+// ------------------------------------------------------------------ Helfer
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function fmtDur(s) {
+  s = Math.max(0, s || 0);
+  const m = Math.floor(s / 60), r = s - m * 60;
+  return `${m}:${r.toFixed(1).padStart(4, '0')}`;
+}
+const fmtSize = (b) => (b >= 1e9 ? (b / 1e9).toFixed(2) + ' GB' : (b / 1e6).toFixed(1) + ' MB');
+const fmtDate = (unix) => new Date(unix * 1000).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' });
+const fileName = (p) => String(p).split(/[\\/]/).pop();
+function showError(e) { alert(String(e)); }
+
+// Datei aus dem Fenster ziehen (z. B. nach Discord): erst nach ein paar Pixeln
+// Mausbewegung, damit ein normaler Klick ein Klick bleibt.
+function attachDrag(el, getPath) {
+  el.addEventListener('click', (ev) => ev.stopPropagation());
+  el.addEventListener('mousedown', (ev) => {
+    if (ev.button !== 0) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const sx = ev.clientX, sy = ev.clientY;
+    const move = (m) => {
+      if (Math.abs(m.clientX - sx) + Math.abs(m.clientY - sy) > 6) {
+        cleanup();
+        const p = getPath();
+        if (p) invoke('drag_file', { path: p }).catch(showError);
+      }
+    };
+    const cleanup = () => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', cleanup);
+    };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', cleanup);
+  });
+}
+
+// ------------------------------------------------------------------ Ansichten
+let currentView = 'library';
+function show(view) {
+  if (currentView === 'settings' && view !== 'settings' && settingsDirty()) {
+    if (!confirm('Einstellungen wurden geändert, aber nicht gespeichert. Trotzdem wechseln?')) return;
+  }
+  currentView = view;
+  for (const v of ['library', 'editor', 'settings']) $('view-' + v).classList.toggle('hidden', v !== view);
+  document.querySelectorAll('.tab').forEach((t) =>
+    t.classList.toggle('active', t.dataset.view === view || (view === 'editor' && t.dataset.view === 'library')));
+  if (view !== 'editor') $('video').pause();
+  if (view === 'settings' && !settings) loadSettings();
+}
+document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => show(t.dataset.view)));
+
+// ------------------------------------------------------------------ Status
+let clipperRunning = false;
+let clipsSaved = null;
+async function pollStatus() {
+  let r;
+  try { r = await invoke('ipc_call', { req: { cmd: 'status' } }); } catch (e) { r = { ok: false }; }
+  const dot = $('st-dot');
+  if (!r.ok) {
+    clipperRunning = false;
+    dot.className = '';
+    $('st-text').textContent = 'ClipFarmer läuft nicht – keine Aufnahme';
+    $('st-buffer').textContent = '';
+    $('st-tracks').textContent = '';
+    $('st-hotkey').textContent = '–';
+    $('btn-clipper').textContent = 'Clipper starten';
+    $('btn-clip').disabled = true;
+    return;
+  }
+  const s = r.status;
+  clipperRunning = true;
+  dot.className = s.state;
+  let text = s.text;
+  if (s.last_error && s.state !== 'recording') text += ' – ' + s.last_error;
+  $('st-text').textContent = text;
+  $('st-buffer').textContent = `Buffer ${Math.round(s.buffered_secs)} s (Clip: ${s.seconds_before} s davor + ${s.seconds_after} s danach)`;
+  $('st-tracks').textContent = s.tracks.map((t) => `${t.name}: ${t.device ?? '–'}`).join(' · ') || 'kein Ton';
+  $('st-hotkey').textContent = s.hotkey || 'nicht registriert';
+  $('btn-clipper').textContent = 'Clipper beenden';
+  $('btn-clip').disabled = false;
+  if (clipsSaved !== null && s.clips_saved !== clipsSaved) loadLibrary();
+  clipsSaved = s.clips_saved;
+}
+setInterval(pollStatus, 1000);
+
+$('btn-clip').addEventListener('click', async () => {
+  const r = await invoke('ipc_call', { req: { cmd: 'clip' } });
+  if (!r.ok) showError(r.error);
+});
+$('btn-clipper').addEventListener('click', async () => {
+  if (clipperRunning) {
+    if (!confirm('Hintergrundaufnahme beenden? Danach werden keine Clips mehr aufgenommen.')) return;
+    await invoke('ipc_call', { req: { cmd: 'quit' } });
+  } else {
+    await invoke('start_clipper').catch(showError);
+  }
+  setTimeout(pollStatus, 1500);
+});
+
+// ------------------------------------------------------------------ Bibliothek
+let lib = { dir: '', clips: [] };
+let gameFilter = null; // null = alle, '' = ohne Spiel
+const NO_GAME = 'Ohne Spiel';
+
+async function loadLibrary() {
+  try {
+    lib = await invoke('library_list');
+  } catch (e) {
+    $('lib-info').textContent = 'Fehler: ' + e;
+    return;
+  }
+  renderGames();
+  renderGrid();
+}
+
+function renderGames() {
+  const counts = new Map();
+  for (const c of lib.clips) {
+    const g = c.game || '';
+    counts.set(g, (counts.get(g) || 0) + 1);
+  }
+  const ul = $('game-list');
+  ul.innerHTML = '';
+  const add = (label, value, n) => {
+    const li = document.createElement('li');
+    li.textContent = `${label} (${n})`;
+    li.classList.toggle('sel', gameFilter === value);
+    li.addEventListener('click', () => { gameFilter = value; renderGames(); renderGrid(); });
+    ul.appendChild(li);
+  };
+  add('Alle Clips', null, lib.clips.length);
+  [...counts.keys()].filter((g) => g).sort((a, b) => a.localeCompare(b)).forEach((g) => add(g, g, counts.get(g)));
+  if (counts.get('')) add(NO_GAME, '', counts.get(''));
+}
+
+function visibleClips() {
+  const q = $('search').value.trim().toLowerCase();
+  let v = lib.clips.filter((c) => gameFilter === null || (c.game || '') === gameFilter);
+  if (q) v = v.filter((c) => c.name.toLowerCase().includes(q) || (c.game || '').toLowerCase().includes(q));
+  const sort = $('sort').value;
+  const by = {
+    new: (a, b) => b.modified - a.modified,
+    old: (a, b) => a.modified - b.modified,
+    size: (a, b) => b.size_bytes - a.size_bytes,
+    name: (a, b) => a.name.localeCompare(b.name),
+  }[sort];
+  return v.sort(by);
+}
+
+function renderGrid() {
+  const grid = $('grid');
+  grid.innerHTML = '';
+  const clips = visibleClips();
+  const total = lib.clips.reduce((s, c) => s + c.size_bytes, 0);
+  $('lib-info').textContent = `${lib.clips.length} Clips · ${fmtSize(total)} · ${lib.dir}`;
+  if (!clips.length) {
+    grid.innerHTML = '<div class="muted">Keine Clips. Im Spiel den Hotkey drücken – der Clip erscheint hier automatisch.</div>';
+    return;
+  }
+  for (const c of clips) {
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.dataset.path = c.path;
+    card.innerHTML = `
+      <img class="thumb" ${c.thumb ? `src="${convertFileSrc(c.thumb)}"` : ''} alt="">
+      <div class="meta">
+        <span class="handle" title="Ziehen, z. B. nach Discord">⠿</span>
+        <div class="title" title="${esc(c.name)}">${esc(c.name)}</div>
+        <div>${esc(c.game || NO_GAME)}</div>
+        <div class="muted">${fmtDate(c.modified)} · ${fmtDur(c.duration_secs)} · ${fmtSize(c.size_bytes)} · ${c.audio_tracks.length} Tonspuren</div>
+      </div>`;
+    card.addEventListener('click', () => openEditor(c));
+    attachDrag(card.querySelector('.handle'), () => c.path);
+    grid.appendChild(card);
+  }
+}
+
+listen('thumb-ready', (e) => {
+  const { path, thumb } = e.payload;
+  const c = lib.clips.find((x) => x.path === path);
+  if (c) c.thumb = thumb;
+  const card = [...document.querySelectorAll('.card')].find((el) => el.dataset.path === path);
+  if (card) card.querySelector('.thumb').src = convertFileSrc(thumb);
+});
+
+$('search').addEventListener('input', renderGrid);
+$('sort').addEventListener('change', renderGrid);
+$('btn-refresh').addEventListener('click', loadLibrary);
+$('btn-open-dir').addEventListener('click', () => lib.dir && invoke('open_path', { path: lib.dir }));
+
+// ------------------------------------------------------------------ Editor
+let ed = null;
+let playSelection = false;
+const video = $('video');
+
+function openEditor(clip) {
+  const dur = clip.duration_secs;
+  const individual = clip.audio_tracks.filter((n) => n !== 'Gesamt').length;
+  ed = {
+    clip,
+    start: 0,
+    end: dur,
+    tracks: clip.audio_tracks.map((name, index) => ({
+      index, name,
+      // Standard: alle Einzelspuren mischen; "Gesamt" nur, wenn es nichts anderes gibt.
+      on: name === 'Gesamt' ? individual === 0 : true,
+      vol: 100,
+    })),
+  };
+  lastExport = null;
+  $('x-result').classList.add('hidden');
+  $('x-progress').classList.add('hidden');
+  $('ed-name').value = clip.name;
+  video.src = convertFileSrc(clip.path);
+  renderTracks();
+  updateTrim();
+  show('editor');
+}
+
+function renderTracks() {
+  const t = $('ed-tracks');
+  t.innerHTML = '<tr><th></th><th>Spur</th><th>Lautstärke</th><th></th></tr>';
+  if (!ed.tracks.length) {
+    t.innerHTML += '<tr><td colspan="4" class="muted">Clip hat keinen Ton.</td></tr>';
+    return;
+  }
+  ed.tracks.forEach((tr) => {
+    const row = document.createElement('tr');
+    row.innerHTML = `
+      <td><input type="checkbox" ${tr.on ? 'checked' : ''}></td>
+      <td>${tr.index + 1}. ${esc(tr.name)}</td>
+      <td><input type="range" min="0" max="200" step="5" value="${tr.vol}"></td>
+      <td class="vol">${tr.vol} %</td>`;
+    row.querySelector('input[type=checkbox]').addEventListener('change', (e) => { tr.on = e.target.checked; });
+    row.querySelector('input[type=range]').addEventListener('input', (e) => {
+      tr.vol = Number(e.target.value);
+      row.querySelector('.vol').textContent = tr.vol + ' %';
+    });
+    t.appendChild(row);
+  });
+}
+
+function clampTrim() {
+  const d = ed.clip.duration_secs;
+  ed.start = Math.min(Math.max(0, ed.start), d);
+  ed.end = Math.min(Math.max(0, ed.end), d);
+  if (ed.end - ed.start < 0.5) ed.end = Math.min(d, ed.start + 0.5);
+}
+
+function updateTrim() {
+  if (!ed) return;
+  clampTrim();
+  const d = ed.clip.duration_secs || 1;
+  if (document.activeElement !== $('t-start')) $('t-start').value = ed.start.toFixed(1);
+  if (document.activeElement !== $('t-end')) $('t-end').value = ed.end.toFixed(1);
+  $('t-len').textContent = `${fmtDur(ed.end - ed.start)} von ${fmtDur(d)}`;
+  $('trim-sel').style.left = (ed.start / d) * 100 + '%';
+  $('trim-sel').style.width = ((ed.end - ed.start) / d) * 100 + '%';
+  $('trim-pos').style.left = (video.currentTime / d) * 100 + '%';
+}
+
+$('t-start').addEventListener('change', (e) => { ed.start = Number(e.target.value); updateTrim(); });
+$('t-end').addEventListener('change', (e) => { ed.end = Number(e.target.value); updateTrim(); });
+$('t-set-start').addEventListener('click', () => { ed.start = video.currentTime; if (ed.end <= ed.start) ed.end = ed.clip.duration_secs; updateTrim(); });
+$('t-set-end').addEventListener('click', () => { ed.end = video.currentTime; if (ed.end <= ed.start) ed.start = 0; updateTrim(); });
+$('t-reset').addEventListener('click', () => { ed.start = 0; ed.end = ed.clip.duration_secs; updateTrim(); });
+$('t-play').addEventListener('click', () => { video.currentTime = ed.start; playSelection = true; video.play(); });
+$('trim-bar').addEventListener('click', (e) => {
+  const r = e.currentTarget.getBoundingClientRect();
+  video.currentTime = ((e.clientX - r.left) / r.width) * ed.clip.duration_secs;
+});
+video.addEventListener('timeupdate', () => {
+  if (playSelection && video.currentTime >= ed.end) { video.pause(); playSelection = false; }
+  updateTrim();
+});
+video.addEventListener('pause', () => { playSelection = false; });
+window.addEventListener('keydown', (e) => {
+  if (currentView !== 'editor' || ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
+  if (e.key === 'i' || e.key === 'I') $('t-set-start').click();
+  else if (e.key === 'o' || e.key === 'O') $('t-set-end').click();
+  else if (e.key === ' ') { e.preventDefault(); video.paused ? video.play() : video.pause(); }
+});
+
+$('ed-back').addEventListener('click', () => show('library'));
+$('ed-rename').addEventListener('click', async () => {
+  try {
+    const p = await invoke('clip_rename', { path: ed.clip.path, newName: $('ed-name').value });
+    video.pause();
+    ed.clip.path = p;
+    ed.clip.name = fileName(p).replace(/\.mp4$/i, '');
+    video.src = convertFileSrc(p);
+    loadLibrary();
+  } catch (e) { showError(e); }
+});
+$('ed-delete').addEventListener('click', async () => {
+  if (!confirm(`"${ed.clip.name}" in den Papierkorb verschieben?`)) return;
+  video.pause();
+  video.removeAttribute('src');
+  video.load(); // Datei freigeben
+  try {
+    await invoke('clip_delete', { path: ed.clip.path });
+    show('library');
+    loadLibrary();
+  } catch (e) { showError(e); }
+});
+$('ed-reveal').addEventListener('click', () => invoke('reveal', { path: ed.clip.path }));
+attachDrag($('ed-drag'), () => ed && ed.clip.path);
+$('ed-copy').addEventListener('click', () => invoke('copy_file', { path: ed.clip.path })
+  .then(() => alert('Kopiert. In Discord einfach Strg+V drücken.')).catch(showError));
+
+// ---- Export
+let exportId = null;
+let lastExport = null;
+
+async function startExport(mode) {
+  if (exportId !== null) return;
+  const mix = ed.tracks.filter((t) => t.on).map((t) => ({ index: t.index, volume: t.vol / 100 }));
+  if (mode.kind !== 'copy' && ed.tracks.length && !mix.length && !confirm('Keine Tonspur gewählt – ohne Ton exportieren?')) return;
+  $('x-result').classList.add('hidden');
+  $('x-progress').classList.remove('hidden');
+  $('x-bar').value = 0;
+  try {
+    exportId = await invoke('export_start', { req: { input: ed.clip.path, start: ed.start, end: ed.end, mode, mix } });
+  } catch (e) {
+    $('x-progress').classList.add('hidden');
+    showError(e);
+  }
+}
+$('x-copy').addEventListener('click', () => startExport({ kind: 'copy' }));
+$('x-quality').addEventListener('click', () => startExport({ kind: 'quality' }));
+$('x-discord').addEventListener('click', () => startExport({ kind: 'target_size', max_bytes: Number($('x-size').value) }));
+$('x-cancel').addEventListener('click', () => exportId !== null && invoke('export_cancel', { id: exportId }));
+
+listen('export-progress', (e) => {
+  if (e.payload.id === exportId) $('x-bar').value = e.payload.progress;
+});
+listen('export-done', (e) => {
+  const d = e.payload;
+  if (d.id !== exportId) return;
+  exportId = null;
+  $('x-progress').classList.add('hidden');
+  if (!d.ok) {
+    if (d.error !== 'abgebrochen') showError('Export fehlgeschlagen: ' + d.error);
+    return;
+  }
+  lastExport = d.path;
+  $('x-result-text').innerHTML = `<b>Fertig:</b> ${esc(fileName(d.path))}<br>${fmtSize(d.size_bytes)} · ${esc(d.detail)}`;
+  $('x-result').classList.remove('hidden');
+  loadLibrary();
+});
+attachDrag($('x-drag'), () => lastExport);
+$('x-copyfile').addEventListener('click', () => lastExport && invoke('copy_file', { path: lastExport })
+  .then(() => alert('Kopiert. In Discord einfach Strg+V drücken.')).catch(showError));
+$('x-reveal').addEventListener('click', () => lastExport && invoke('reveal', { path: lastExport }));
+$('x-open').addEventListener('click', () => lastExport && invoke('open_path', { path: lastExport }));
+
+// ------------------------------------------------------------------ Einstellungen
+let settings = null;   // vom Backend: config, defaults, Geräte, Apps
+let draft = null;      // bearbeitete Kopie der config
+let autostart = false;
+const clone = (o) => JSON.parse(JSON.stringify(o));
+
+async function loadSettings() {
+  try {
+    settings = await invoke('settings_get');
+  } catch (e) {
+    $('settings-form').textContent = 'Fehler: ' + e;
+    return;
+  }
+  draft = clone(settings.config);
+  autostart = settings.autostart;
+  renderSettings();
+}
+
+function settingsDirty() {
+  return settings && (JSON.stringify(draft) !== JSON.stringify(settings.config) || autostart !== settings.autostart);
+}
+
+function getPath(obj, path) { return path.split('.').reduce((o, k) => o?.[k], obj); }
+function setPath(obj, path, v) {
+  const keys = path.split('.');
+  const last = keys.pop();
+  keys.reduce((o, k) => o[k], obj)[last] = v;
+}
+
+// Feld-Bausteine: [Beschriftung, Eingabe-HTML, Hinweis]
+function field(label, input, hint) {
+  return `<label class="f"><span>${label}</span>${input}</label>${hint ? `<div class="f"><span></span><span class="hint">${hint}</span></div>` : ''}`;
+}
+const num = (p, min, max, step = 1) => `<input type="number" data-path="${p}" data-type="num" min="${min}" max="${max}" step="${step}">`;
+const txt = (p, ph = '') => `<input type="text" data-path="${p}" data-type="text" placeholder="${esc(ph)}">`;
+const opt = (p, opts) => `<select data-path="${p}" data-type="text">${opts.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('')}</select>`;
+const chk = (p) => `<input type="checkbox" data-path="${p}" data-type="bool">`;
+const optPath = (p, ph) => `<input type="text" data-path="${p}" data-type="optpath" placeholder="${esc(ph)}">`;
+
+function renderSettings() {
+  const f = $('settings-form');
+  f.innerHTML = `
+  <fieldset><legend>Allgemein</legend>
+    ${field('Hotkey zum Speichern', `<span class="row"><input type="text" id="hk" data-path="general.hotkey" data-type="text" readonly size="22"><button id="hk-rec">Neu aufnehmen</button></span>`,
+      'Auf „Neu aufnehmen“ klicken und die gewünschte Kombination drücken, z. B. Strg+Shift+F9.')}
+    ${field('Rückmeldung nach dem Speichern', opt('general.notification', [['both', 'Meldung und Ton'], ['toast', 'Nur Meldung'], ['sound', 'Nur Ton'], ['none', 'Keine']]))}
+    ${field('Mit Windows starten', `<input type="checkbox" id="autostart">`, 'Startet die Hintergrundaufnahme bei der Anmeldung (nicht dieses Fenster).')}
+    ${field('Speicherordner', `<span class="row"><input type="text" data-path="clip.output_dir" data-type="text" size="50"><button id="pick-out">Durchsuchen …</button></span>`, '%USERPROFILE% usw. werden ersetzt.')}
+  </fieldset>
+  <fieldset><legend>Clip</legend>
+    ${field('Sekunden vor dem Drücken', num('clip.seconds_before', 0, 1800))}
+    ${field('Sekunden nach dem Drücken', num('clip.seconds_after', 0, 600))}
+    ${field('Erneut drücken während des Nachlaufs', opt('clip.retrigger', [['extend', 'Clip verlängern (ein Clip)'], ['separate', 'Eigener Clip pro Druck']]))}
+    ${field('Höchstlänge eines verlängerten Clips (s)', num('clip.max_clip_seconds', 1, 7200))}
+  </fieldset>
+  <fieldset><legend>Video</legend>
+    ${field('Auflösung', `<span class="row">${num('video.width', 320, 7680, 2)} × ${num('video.height', 240, 4320, 2)}
+      <select id="res-preset"><option value="">Vorlage …</option><option>1280x720</option><option>1600x900</option><option>1920x1080</option><option>2560x1440</option><option>3840x2160</option></select></span>`,
+      'Das Bild wird auf der Grafikkarte auf diese Größe skaliert.')}
+    ${field('Bilder pro Sekunde', `<span class="row">${num('video.fps', 1, 240)}<select id="fps-preset"><option value="">Vorlage …</option><option>30</option><option>60</option><option>120</option><option>144</option></select></span>`)}
+    ${field('Bitrate (kbit/s)', num('video.bitrate_kbps', 500, 200000, 500), '<span id="br-hint"></span>')}
+    ${field('Encoder', opt('video.encoder', [['auto', 'Automatisch (GPU bevorzugt)'], ['amf', 'AMD (AMF)'], ['nvenc', 'NVIDIA (NVENC)'], ['qsv', 'Intel (QuickSync)'], ['x264', 'CPU (x264, langsam)']]))}
+    ${field('Monitor', num('video.monitor', 0, 16), '0 = Hauptmonitor, 1 = zweiter Monitor …')}
+    ${field('Mauszeiger aufnehmen', chk('video.draw_mouse'))}
+  </fieldset>
+  <fieldset><legend>Ton</legend>
+    ${field('Ton aufnehmen', chk('audio.enabled'))}
+    ${field('Zusätzliche Spur „Gesamt“ (alles gemischt)', chk('audio.mix_track'), 'Die meisten Player und Discord spielen nur die erste Spur ab.')}
+    ${field('AAC-Bitrate pro Spur (kbit/s)', num('audio.bitrate_kbps', 32, 512, 8))}
+    ${field('Ton-Versatz (ms)', num('audio.offset_ms', -1000, 1000, 10), 'Positiv = Ton später. Nur bei Audio-Software mit fester Verzögerung nötig.')}
+    <div class="pane-title">Tonspuren (Reihenfolge = Reihenfolge im Clip)</div>
+    <table id="tracks-table"></table>
+    <div class="row"><button id="tr-add">+ Spur hinzufügen</button><button id="tr-apps">Programmliste aktualisieren</button>
+      <span class="muted">Programme mit Ton gerade: <span id="apps-now"></span></span></div>
+  </fieldset>
+  <fieldset><legend>Erweitert</legend>
+    ${field('FFmpeg-Pfad', optPath('general.ffmpeg_path', 'leer = automatisch suchen'))}
+    ${field('Ordner für den Ring-Buffer', optPath('general.temp_dir', 'leer = %TEMP%\\ClipFarmer'))}
+    ${field('FFmpeg-Priorität', opt('general.ffmpeg_priority', [['above_normal', 'Höher als normal (empfohlen)'], ['normal', 'Normal'], ['high', 'Hoch'], ['below_normal', 'Niedriger als normal']]))}
+    ${field('Segmentlänge (s)', num('video.segment_seconds', 1, 10), 'Schnittgenauigkeit am Clip-Anfang. 1 = genau, mehr = etwas sparsamer.')}
+    ${field('Log-Detail', opt('general.log_level', [['info', 'Normal'], ['debug', 'Ausführlich'], ['warn', 'Nur Warnungen']]))}
+    ${field('Konfigurationsdatei', `<span class="muted">${esc(settings.path)}</span>`)}
+  </fieldset>`;
+
+  // Werte eintragen und Änderungen in draft übernehmen
+  f.querySelectorAll('[data-path]').forEach((el) => {
+    const p = el.dataset.path, type = el.dataset.type;
+    const v = getPath(draft, p);
+    if (type === 'bool') el.checked = !!v;
+    else el.value = v ?? '';
+    el.addEventListener(type === 'bool' ? 'change' : 'input', () => {
+      let nv;
+      if (type === 'bool') nv = el.checked;
+      else if (type === 'num') nv = el.value === '' ? 0 : Number(el.value);
+      else if (type === 'optpath') nv = el.value.trim() === '' ? null : el.value.trim();
+      else nv = el.value;
+      setPath(draft, p, nv);
+      if (p === 'video.bitrate_kbps') brHint();
+    });
+  });
+  $('autostart').checked = autostart;
+  $('autostart').addEventListener('change', (e) => { autostart = e.target.checked; });
+  $('hk-rec').addEventListener('click', recordHotkey);
+  $('pick-out').addEventListener('click', async () => {
+    const p = await invoke('pick_folder');
+    if (p) { draft.clip.output_dir = p; renderSettings(); }
+  });
+  $('res-preset').addEventListener('change', (e) => {
+    if (!e.target.value) return;
+    const [w, h] = e.target.value.split('x').map(Number);
+    draft.video.width = w; draft.video.height = h; renderSettings();
+  });
+  $('fps-preset').addEventListener('change', (e) => {
+    if (!e.target.value) return;
+    draft.video.fps = Number(e.target.value); renderSettings();
+  });
+  $('tr-add').addEventListener('click', () => {
+    draft.audio.tracks.push({ name: 'Neue Spur', source: 'apps', apps: [], enabled: true });
+    renderTracksTable();
+  });
+  $('tr-apps').addEventListener('click', async () => {
+    settings.audio_apps = await invoke('audio_apps');
+    renderTracksTable();
+  });
+  brHint();
+  renderTracksTable();
+}
+
+function brHint() {
+  const mbMin = (draft.video.bitrate_kbps * 60) / 8 / 1000;
+  const el = $('br-hint');
+  if (el) el.textContent = `≈ ${mbMin.toFixed(0)} MB pro Minute Clip`;
+}
+
+const SOURCES = [
+  ['apps', 'Bestimmte Programme'],
+  ['rest', 'Alles andere (Spiel, Browser …)'],
+  ['microphone', 'Mikrofon'],
+  ['system', 'Ganzes Ausgabegerät'],
+];
+
+function deviceSelect(list, current) {
+  const opts = ['<option value="">(Windows-Standardgerät)</option>'];
+  let found = !current;
+  for (const d of list) {
+    const sel = current && d === current;
+    if (sel) found = true;
+    opts.push(`<option value="${esc(d)}" ${sel ? 'selected' : ''}>${esc(d)}</option>`);
+  }
+  if (!found) {
+    // In der Config darf ein Teil des Namens stehen (wie beim Hintergrundprogramm).
+    const hit = list.find((d) => d.toLowerCase().includes(current.toLowerCase()));
+    const label = hit ? `${current} → ${hit}` : `${current} (gerade nicht angeschlossen)`;
+    opts.push(`<option value="${esc(current)}" selected>${esc(label)}</option>`);
+  }
+  return `<select class="dev">${opts.join('')}</select>`;
+}
+
+function renderTracksTable() {
+  const t = $('tracks-table');
+  $('apps-now').textContent = (settings.audio_apps || []).join(', ') || '–';
+  t.innerHTML = '<tr><th>Aktiv</th><th>Name</th><th>Quelle</th><th>Programme / Gerät</th><th></th></tr>';
+  draft.audio.tracks.forEach((tr, i) => {
+    const row = document.createElement('tr');
+    let detail = '';
+    if (tr.source === 'apps') {
+      detail = `<input type="text" class="apps" value="${esc((tr.apps || []).join(', '))}" placeholder="z. B. Spotify.exe, Discord.exe">
+        <select class="addapp"><option value="">+ Programm mit Ton hinzufügen …</option>${(settings.audio_apps || []).map((a) => `<option>${esc(a)}</option>`).join('')}</select>`;
+    } else if (tr.source === 'rest') {
+      detail = '<span class="muted">Automatisch: alle Programme mit Ton, die keine eigene Spur haben.</span>';
+    } else if (tr.source === 'microphone') {
+      detail = deviceSelect(settings.inputs, tr.device);
+    } else {
+      detail = deviceSelect(settings.outputs, tr.device);
+    }
+    row.innerHTML = `
+      <td><input type="checkbox" class="en" ${tr.enabled !== false ? 'checked' : ''}></td>
+      <td><input type="text" class="name" value="${esc(tr.name)}"></td>
+      <td><select class="src">${SOURCES.map(([v, l]) => `<option value="${v}" ${v === tr.source ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
+      <td>${detail}</td>
+      <td style="white-space:nowrap"><button class="up">↑</button><button class="down">↓</button><button class="del">✕</button></td>`;
+    row.querySelector('.en').addEventListener('change', (e) => { tr.enabled = e.target.checked; });
+    row.querySelector('.name').addEventListener('input', (e) => { tr.name = e.target.value; });
+    row.querySelector('.src').addEventListener('change', (e) => {
+      tr.source = e.target.value;
+      if (tr.source !== 'apps') delete tr.apps; else tr.apps = tr.apps || [];
+      if (tr.source !== 'microphone' && tr.source !== 'system') delete tr.device;
+      renderTracksTable();
+    });
+    const apps = row.querySelector('.apps');
+    if (apps) apps.addEventListener('input', (e) => {
+      tr.apps = e.target.value.split(',').map((s) => s.trim()).filter(Boolean);
+    });
+    const add = row.querySelector('.addapp');
+    if (add) add.addEventListener('change', (e) => {
+      const a = e.target.value;
+      if (a && !(tr.apps || []).some((x) => x.toLowerCase() === a.toLowerCase())) tr.apps = [...(tr.apps || []), a];
+      renderTracksTable();
+    });
+    const dev = row.querySelector('.dev');
+    if (dev) dev.addEventListener('change', (e) => { tr.device = e.target.value || null; });
+    row.querySelector('.up').addEventListener('click', () => { if (i > 0) { [draft.audio.tracks[i - 1], draft.audio.tracks[i]] = [draft.audio.tracks[i], draft.audio.tracks[i - 1]]; renderTracksTable(); } });
+    row.querySelector('.down').addEventListener('click', () => { if (i < draft.audio.tracks.length - 1) { [draft.audio.tracks[i + 1], draft.audio.tracks[i]] = [draft.audio.tracks[i], draft.audio.tracks[i + 1]]; renderTracksTable(); } });
+    row.querySelector('.del').addEventListener('click', () => { draft.audio.tracks.splice(i, 1); renderTracksTable(); });
+    t.appendChild(row);
+  });
+}
+
+function recordHotkey() {
+  const input = $('hk');
+  input.value = 'Tastenkombination drücken … (Esc = abbrechen)';
+  const handler = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === 'Escape') { done(); return; }
+    if (['Control', 'Shift', 'Alt', 'Meta', 'AltGraph'].includes(e.key)) return;
+    const parts = [];
+    if (e.ctrlKey) parts.push('Ctrl');
+    if (e.altKey) parts.push('Alt');
+    if (e.shiftKey) parts.push('Shift');
+    if (e.metaKey) parts.push('Win');
+    let k = e.code;
+    if (k.startsWith('Key')) k = k.slice(3);
+    else if (k.startsWith('Digit')) k = k.slice(5);
+    if (!parts.length && !/^F\d+$/.test(k)) {
+      input.value = 'Bitte mit Strg, Alt oder Shift kombinieren (oder eine F-Taste) …';
+      return;
+    }
+    parts.push(k);
+    draft.general.hotkey = parts.join('+');
+    done();
+  };
+  const done = () => {
+    window.removeEventListener('keydown', handler, true);
+    input.value = draft.general.hotkey;
+  };
+  window.addEventListener('keydown', handler, true);
+}
+
+$('s-save').addEventListener('click', async () => {
+  $('s-msg').textContent = 'Speichere …';
+  try {
+    const msg = await invoke('settings_save', { config: draft, autostart });
+    $('s-msg').textContent = msg;
+    await loadSettings();
+    loadLibrary();
+    setTimeout(pollStatus, 1500);
+  } catch (e) {
+    $('s-msg').textContent = 'Nicht gespeichert: ' + e;
+  }
+});
+$('s-revert').addEventListener('click', () => { draft = clone(settings.config); autostart = settings.autostart; renderSettings(); $('s-msg').textContent = 'Verworfen.'; });
+$('s-defaults').addEventListener('click', () => {
+  draft = clone(settings.defaults);
+  renderSettings();
+  $('s-msg').textContent = 'Standardwerte geladen – noch nicht gespeichert.';
+});
+
+// ------------------------------------------------------------------ Start
+pollStatus();
+loadLibrary();

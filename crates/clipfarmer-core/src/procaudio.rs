@@ -119,6 +119,35 @@ pub fn session_pids(en: &IMMDeviceEnumerator) -> Vec<u32> {
     pids
 }
 
+/// Prozessnamen aller Programme, die gerade eine Audio-Session haben (für die
+/// Auswahl in den Einstellungen). Initialisiert COM im aufrufenden Thread selbst.
+pub fn session_apps() -> Vec<String> {
+    use windows::Win32::Media::Audio::MMDeviceEnumerator;
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+    // SAFETY: COM-Initialisierung für diesen Thread (S_FALSE = schon initialisiert).
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    // SAFETY: Standard-COM-Instanziierung.
+    let Ok(en) = (unsafe { CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) }) else {
+        return Vec::new();
+    };
+    let procs = snapshot();
+    // ClipFarmer selbst (Hinweiston, Vorschau im WebView-Kindprozess) nicht anbieten.
+    let own = |pid: u32| {
+        std::iter::once(pid)
+            .chain(ancestors(&procs, pid))
+            .filter_map(|p| procs.get(&p))
+            .any(|p| crate::config::OWN_PROCESSES.iter().any(|o| exe_matches(&p.exe, o)))
+    };
+    let mut names: Vec<String> = session_pids(&en)
+        .into_iter()
+        .filter(|&pid| !own(pid))
+        .filter_map(|pid| procs.get(&pid).map(|p| p.exe.clone()))
+        .collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    names
+}
+
 #[implement(IActivateAudioInterfaceCompletionHandler, IAgileObject)]
 struct Completion(SyncSender<()>);
 

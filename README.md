@@ -24,9 +24,17 @@ ClipFarmer fasst kein Spiel an:
 
 - **Bild** kommt nur über die **Desktop Duplication API** von Windows, über FFmpegs
   `ddagrab`. Das ist dieselbe offizielle Schnittstelle, die OBS für die Bildschirmaufnahme nutzt.
-- **Ton** kommt nur über **WASAPI**: Loopback des Ausgabegeräts und optional das Mikrofon.
+- **Ton** kommt nur über **WASAPI**: das Mikrofon, und für die Spuren pro Programm der
+  *Process Loopback* von Windows. Dabei liefert der Windows-Audiodienst eine Kopie dessen,
+  was ein Programm abspielt. Das Spiel selbst wird dabei nicht angefasst. Welche Programme
+  gerade Ton haben, kommt aus der Audio-Sitzungsliste von Windows und aus einer
+  Prozessliste (Toolhelp-Snapshot: nur Name und Eltern-PID). Es wird kein Handle auf
+  einen Spielprozess geöffnet.
+- Den **Spielnamen** für die Bibliothek nimmt ClipFarmer beim Tastendruck aus dem Titel des
+  Vordergrundfensters (`GetWindowText`), wie es jede Taskleiste tut.
 - **Nicht** dabei: Injektion in Spielprozesse, Lesen von Spielspeicher, Hooks in
-  DirectX/Vulkan und Overlays. Rückmeldungen kommen als Windows-Toast oder Systemton.
+  DirectX/Vulkan und Overlays. Rückmeldungen kommen als Windows-Toast oder Systemton. Die
+  Übersicht ist ein normales eigenes Fenster und kein Overlay.
 
 Eine Garantie, dass jedes Anti-Cheat-System das für immer so sieht, kann niemand geben.
 ClipFarmer nutzt aber ausschließlich die Wege, die auch Windows selbst (Xbox Game Bar)
@@ -51,11 +59,17 @@ Danach ein **neues** Terminal öffnen, damit der PATH stimmt.
 
 ```powershell
 cd C:\Users\<du>\Projekte\ClipFarmer
-cargo build --release
-cargo test -p clipfarmer-core      # 18 Unit-Tests
+cargo build --release --workspace
+cargo test --workspace             # 28 Unit-Tests
 ```
 
-Ergebnis: `target\release\clipfarmer.exe` (eine Datei). FFmpeg wird automatisch gefunden,
+Ergebnis in `target\release\`:
+
+- `clipfarmer.exe` (3 MB) ist die Hintergrundaufnahme mit Tray-Symbol und Hotkey. Mehr braucht es zum Clippen nicht.
+- `clipfarmer-ui.exe` (12 MB) ist die Übersicht, siehe [Übersicht](#übersicht-clips-zuschneiden-discord-einstellungen).
+  Sie läuft nur, solange das Fenster offen ist, und nutzt die WebView2 von Windows.
+
+FFmpeg wird automatisch gefunden,
 und zwar in dieser Reihenfolge: Config → `ffmpeg.exe` neben `clipfarmer.exe` → PATH →
 winget-Installation. Für eine portable Version legst du `ffmpeg.exe` einfach neben `clipfarmer.exe`.
 
@@ -70,9 +84,11 @@ Doppelklick auf `clipfarmer.exe`. Im Infobereich erscheint ein Punkt:
 | ⚪ grau | startet, Aufnahme unterbrochen (startet selbst neu) oder Fehler |
 
 Der Start dauert etwa 2 s, weil der Encoder getestet wird. Rechtsklick auf das Symbol öffnet das Menü:
-Clip speichern, Clip-Ordner öffnen, Konfiguration bearbeiten / neu laden, Log öffnen, Beenden.
+Übersicht öffnen, Clip speichern, Clip-Ordner öffnen, Konfiguration bearbeiten / neu laden, Log öffnen, Beenden.
+**Doppelklick** auf das Symbol öffnet die Übersicht.
 
-**Mit Windows starten:** `Win+R` → `shell:startup` → dort eine Verknüpfung zu `clipfarmer.exe` anlegen.
+**Mit Windows starten:** in der Übersicht unter *Einstellungen → Mit Windows starten*
+(trägt `clipfarmer.exe` unter `HKCU\…\Run` ein, ohne Adminrechte).
 
 Kommandozeile (zum Testen):
 
@@ -83,6 +99,62 @@ clipfarmer.exe --list-audio-devices    Namen der Audiogeräte anzeigen
 clipfarmer.exe --trigger-after 70      (Test) Clip nach 70 s auslösen, mehrfach möglich
 clipfarmer.exe --exit-after 120        (Test) nach 120 s beenden
 ```
+
+---
+
+## Übersicht: Clips, Zuschneiden, Discord, Einstellungen
+
+`clipfarmer-ui.exe` öffnest du per Doppelklick auf das Tray-Symbol, über das Tray-Menü oder
+direkt. Das Aussehen ist absichtlich schlicht: Erst kommt die Funktion, das Design folgt später.
+
+**Clips.**
+- Links stehen die Spiele mit der Anzahl ihrer Clips. Erkannt wird das Spiel am
+  Vordergrundfenster beim Tastendruck; als Metadatum `game` steht es im MP4.
+- Rechts liegen die Clips als Kacheln mit Vorschaubild, Datum, Länge, Größe und Anzahl der
+  Tonspuren. Darüber gibt es Suche und Sortierung.
+- Neue Clips erscheinen von selbst.
+- Das Symbol **⠿** auf jeder Kachel lässt sich direkt in Discord oder den Explorer ziehen.
+
+**Editor** (Klick auf eine Kachel):
+- Video mit Zeitleiste; der blaue Bereich ist der Ausschnitt.
+- Start und Ende setzt du per Eingabe, mit „Start/Ende = Position“ oder mit den Tasten
+  **I**/**O**. Leertaste = Play/Pause.
+- Tonspuren: Häkchen und Lautstärke (0–200 %) pro Spur bestimmen, was im Export landet.
+  Standard: alle Einzelspuren gemischt, ohne „Gesamt“ (sonst wäre alles doppelt).
+  Die Vorschau spielt nur Spur 1 ab, das ist eine Grenze der WebView.
+- Umbenennen, Löschen (in den Papierkorb), Im Ordner zeigen.
+
+**Export** (das Ergebnis liegt neben dem Original):
+
+| Knopf | Datei | Was passiert |
+|---|---|---|
+| Schnell zuschneiden | `…_schnitt.mp4` | Ohne Neukodierung (< 1 s). Alle Spuren bleiben getrennt, der Anfang liegt bis zu 1 s früher. |
+| Genau zuschneiden | `…_schnitt.mp4` | Neu kodiert in voller Qualität, framegenau, Ton aus den gewählten Spuren gemischt. |
+| Für Discord exportieren | `…_discord.mp4` | Zielgröße 10 / 50 / 500 MB. Bitrate und Auflösung (1080p → 720p → 480p) werden aus der Länge berechnet; ist die Datei zu groß, wird nachkodiert. Eine Tonspur, damit Discord sie abspielt. |
+
+Nach dem Export erscheint ein gelbes Feld **„Hierher greifen und nach Discord ziehen“**:
+gedrückt halten und in den Discord-Chat ziehen. Alternativ **Kopieren** und in Discord
+**Strg+V**. Discord-Export nutzt die GPU (AMF/NVENC/QSV), sonst x264.
+
+**Einstellungen.** Alles aus der `config.toml`, mit Erklärungen:
+- Hotkey: „Neu aufnehmen“ und dann die Kombination drücken.
+- Sekunden davor und danach, Speicherordner, Auflösung, fps, Bitrate (mit MB/min-Anzeige),
+  Encoder, Monitor und Autostart.
+- Die **Tonspurtabelle**: Name, Quelle (bestimmte Programme / alles andere / Mikrofon / ganzes
+  Ausgabegerät), Gerät oder Programme. Programme, die gerade Ton abspielen, lassen sich
+  aus einer Liste hinzufügen. Spuren kannst du sortieren, hinzufügen und entfernen.
+
+„Speichern und übernehmen“ prüft die Werte, schreibt die `config.toml` und lädt sie in der
+Hintergrundaufnahme neu. Dabei startet die Aufnahme neu, der Buffer beginnt also leer.
+
+**Statusleiste:**
+- Zustand (Aufnahme läuft / Clip wird aufgenommen / Fehler), Encoder, Auflösung und
+  Buffer-Füllstand.
+- Welche Programme gerade in welcher Spur landen, und der Hotkey.
+- Oben stehen „Clip speichern“ und „Clipper beenden/starten“.
+
+Die Übersicht spricht mit der Hintergrundaufnahme über eine lokale Named Pipe
+(`\\.\pipe\ClipFarmer.<Benutzer>`, nur für den eigenen Rechner). Ist die Übersicht zu, kostet sie nichts.
 
 ---
 
@@ -220,14 +292,19 @@ crates/clipfarmer-core/   Bibliothek ohne Oberfläche (für die spätere Tauri-A
   src/encoder.rs          Encoder-Kandidaten und Test
   src/config.rs           TOML-Konfiguration mit Prüfung
   src/events.rs           ClipRequest / EngineEvent (Schnittstelle zu Oberfläche & Auslösern)
-  examples/audio_meter.rs Diagnose: Pegel aller Ausgabegeräte
-crates/clipfarmer-app/    Tray, globaler Hotkey, Toast/Ton (dünne Schicht)
+  src/procaudio.rs        Process Loopback, Audio-Sitzungen, Prozessbaum
+  src/library.rs          Clip-Liste, ffprobe-Infos, Vorschaubilder
+  src/export.rs           Zuschneiden, Spuren mischen, Discord-Zielgröße
+  src/ipc.rs              Named Pipe zwischen Übersicht und Hintergrundaufnahme
+  examples/               Diagnose (audio_meter, app_audio_probe, export_test, clip_once)
+crates/clipfarmer-app/    Tray, globaler Hotkey, Toast/Ton, Pipe-Server (dünne Schicht)
+crates/clipfarmer-ui/     Übersicht (Tauri 2): src/main.rs Befehle, src/winshell.rs Ziehen/
+                          Kopieren/Papierkorb/Autostart, ui/ schlichtes HTML/JS ohne Node
 tools/sync-test.ps1       misst den Bild-Ton-Versatz automatisch
 tools/measure.ps1         misst RAM/CPU und testet den echten Hotkey
 ```
 
-**Vorbereitet für später.** Phase 2 (Tauri-Trim-Fenster, Discord-Export) wird eine neue
-Crate, die `clipfarmer-core` einbindet und `EngineEvent`s anzeigt. Phase 3 (LoL Live Client
+**Vorbereitet für später.** Phase 3 (LoL Live Client
 API, Bilderkennung für 5-Sterne-Pulls) ruft einfach `engine.request_clip(Trigger::Auto("…"))`
 auf, also dieselbe Funktion wie der Hotkey.
 
@@ -296,6 +373,15 @@ das Log in `%LOCALAPPDATA%\ClipFarmer\clipfarmer.log`.
    Das Skript drückt selbst Ctrl+Shift+F9 und misst bis zum fertigen Clip. Für Werte
    *im Spiel*: ClipFarmer normal starten, spielen und im Task-Manager unter „Details“
    `clipfarmer.exe` + `ffmpeg.exe` ansehen.
+6. **Übersicht.** Doppelklick auf das Tray-Symbol.
+   - Die Statusleiste zeigt „Aufnahme läuft“, den Buffer und die erfassten Programme.
+   - Im Spiel einen Clip speichern: Er erscheint nach ~32 s mit Spielname und Vorschaubild.
+   - Clip öffnen, mit I/O einen Ausschnitt wählen und „Für Discord exportieren“ (10 MB) klicken.
+   - Das gelbe Feld in einen Discord-Chat ziehen. Alternativ „Kopieren“ und in Discord Strg+V.
+   - Einstellungen: Hotkey neu aufnehmen und speichern. Die Statusleiste zeigt den neuen Hotkey.
+   - Eine ungültige Eingabe (z. B. zwei Spuren mit gleichem Namen) wird mit Meldung abgelehnt.
+   - Automatisch: `cargo run -p clipfarmer-core --example export_test --release -- <clip.mp4>`
+     prüft Einlesen, Vorschaubild, Schnell-Schnitt und Discord-Export.
 
 ---
 
@@ -343,7 +429,11 @@ Rechenzeit mit dem Spiel, siehe Grenzen. Miss im Spiel bitte selbst (Schritt 5).
   in einem *späteren* Clip hörbar sein. Wen das stört: `notification = "toast"` oder `"none"`.
 - **Toasts:** Windows unterdrückt sie oft im Vollbild-Spiel („Nicht stören“ beim Spielen).
   Deshalb ist der Ton standardmäßig an. Toasts erscheinen vorerst unter dem Absendernamen
-  „Windows PowerShell“, weil eine eigene App-ID erst mit einem Installer (Phase 2) kommt.
+  „Windows PowerShell“, weil eine eigene App-ID erst mit einem Installer kommt.
+- **Vorschau in der Übersicht** spielt nur die erste Tonspur ab. Der Export nutzt trotzdem
+  alle gewählten Spuren.
+- **Programm-Spuren** brauchen Windows 10 2004 oder neuer. Ein Programm wird spätestens 2 s
+  nach seinem ersten Ton erfasst; die Sekunden davor fehlen in seiner Spur.
 - **Sonar und Co.:** siehe [Hinweis für SteelSeries Sonar](#hinweis-für-steelseries-sonar-und-ähnliche-audio-software).
   Feste Latenzen solcher Software gleicht `audio.offset_ms` aus.
 - **Sehr lange Laufzeit:** Nach 20 h startet FFmpeg einmal planmäßig neu (TS-Zeitstempel
