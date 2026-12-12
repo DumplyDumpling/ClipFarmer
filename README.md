@@ -229,9 +229,12 @@ auf, also dieselbe Funktion wie der Hotkey.
 - **Beenden:** FFmpeg wird sauber gestoppt und der Temp-Ordner gelöscht. Stürzt ClipFarmer
   ab oder wird hart beendet, beendet Windows FFmpeg über ein Job-Objekt mit (getestet: keine
   verwaisten Prozesse). Die Reste löscht der nächste Start.
-- **FFmpeg stürzt ab / Auflösungswechsel im Spiel:** automatischer Neustart (1 s, dann
-  steigend bis 10 s Wartezeit). Das gibt eine kurze Lücke. Ein Clip enthält nie Material von
-  beiden Seiten einer Lücke, sondern nur den Teil nach der letzten Lücke.
+- **FFmpeg stürzt ab / Alt-Tab / Vollbildwechsel im Spiel** (Desktop Duplication verliert
+  den Zugriff, `887a0026` im Log): automatischer Neustart (1 s, dann steigend bis 10 s
+  Wartezeit). Der neue Lauf setzt die Zeitbasis des alten fort, der Buffer davor bleibt
+  erhalten. Im Clip wird die Lücke (meist ~3 s) zu einem Standbild, der Ton läuft
+  durchgehend und synchron weiter. Lücken über 8 s werden nicht überbrückt: Dann beginnt
+  der Clip nach der Lücke.
 - **Ausgabegerät gewechselt** (z. B. Headset eingesteckt): Der Loopback folgt dem neuen
   Standardgerät innerhalb von 2 s.
 - **ClipFarmer zweimal gestartet:** Die zweite Instanz meldet „läuft bereits“ und beendet sich.
@@ -325,7 +328,8 @@ Rechenzeit mit dem Spiel, siehe Grenzen. Miss im Spiel bitte selbst (Schritt 5).
 - **Sonar und Co.:** siehe [Hinweis für SteelSeries Sonar](#hinweis-für-steelseries-sonar-und-ähnliche-audio-software).
   Feste Latenzen solcher Software gleicht `audio.offset_ms` aus.
 - **Sehr lange Laufzeit:** Nach 20 h startet FFmpeg einmal planmäßig neu (TS-Zeitstempel
-  laufen nach 26,5 h über). Das passiert nur, wenn gerade kein Clip aussteht, und gibt eine Lücke von etwa 2 s.
+  laufen nach 26,5 h über). Das passiert nur, wenn gerade kein Clip aussteht. Ein Clip direkt
+  danach beginnt erst nach dem Neustart.
 - **Platzbedarf:** Der Ring-Buffer schreibt dauerhaft ≈ 1,5 MB/s auf die Platte (SSD: unkritisch,
   ≈ 130 GB pro 24 h Laufzeit). `temp_dir` lässt sich auf eine andere Platte legen.
 

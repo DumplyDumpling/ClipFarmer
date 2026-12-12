@@ -10,13 +10,19 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use crate::clock::Ticks;
+use crate::clock::{TICKS_PER_SEC, Ticks};
+
+/// Größte Lücke (z. B. FFmpeg-Neustart nach Alt-Tab), die ein Clip überbrücken darf.
+/// Bleibt unter FFmpegs `dts_delta_threshold` (10 s), sonst "repariert" FFmpeg die
+/// Lücke beim Speichern weg und der Ton liefe versetzt.
+pub const MAX_GAP: Ticks = 8 * TICKS_PER_SEC;
 
 #[derive(Debug, Clone)]
 pub struct Segment {
     pub path: PathBuf,
-    /// FFmpeg-Lauf. Ein neuer Lauf (nach Absturz/Neustart) ist eine Lücke im Material.
-    pub run: u32,
+    /// Zeitstempel-Epoche. Segmente derselben Epoche haben eine gemeinsame Zeitbasis
+    /// und lassen sich auch über FFmpeg-Neustarts hinweg aneinanderhängen.
+    pub epoch: u32,
     pub start: Ticks,
     pub end: Ticks,
 }
@@ -119,26 +125,29 @@ impl RingBuffer {
         self.inner.lock().unwrap().segments.len()
     }
 
-    /// Lückenlose Segmentfolge für den Bereich `[from, to]`.
+    /// Zusammenhängende Segmentfolge für den Bereich `[from, to]`.
     ///
-    /// Es wird der FFmpeg-Lauf genommen, der `anchor` (den Auslösezeitpunkt) enthält
-    /// bzw. der letzte Lauf davor. Segmente anderer Läufe sind durch eine Lücke getrennt
-    /// und werden nicht hineingemischt.
+    /// Ausgehend vom Segment mit `anchor` (dem Auslösezeitpunkt, sonst dem letzten
+    /// davor) wird in beide Richtungen erweitert, solange die Epoche gleich bleibt und
+    /// keine Lücke größer als [`MAX_GAP`] ist. Kleinere Lücken (FFmpeg-Neustart)
+    /// werden im Clip zu einem kurzen Standbild.
     pub fn select(&self, from: Ticks, to: Ticks, anchor: Ticks) -> Vec<Segment> {
         let g = self.inner.lock().unwrap();
-        let run = g
-            .segments
-            .iter()
-            .rev()
-            .find(|s| s.start <= anchor)
-            .or_else(|| g.segments.front())
-            .map(|s| s.run);
-        let Some(run) = run else { return Vec::new() };
-        g.segments
-            .iter()
-            .filter(|s| s.run == run && s.end > from && s.start < to)
-            .cloned()
-            .collect()
+        let segs = &g.segments;
+        if segs.is_empty() {
+            return Vec::new();
+        }
+        let center = segs.iter().rposition(|s| s.start <= anchor).unwrap_or(0);
+        let joins = |a: &Segment, b: &Segment| a.epoch == b.epoch && b.start - a.end <= MAX_GAP;
+        let mut lo = center;
+        while lo > 0 && joins(&segs[lo - 1], &segs[lo]) {
+            lo -= 1;
+        }
+        let mut hi = center;
+        while hi + 1 < segs.len() && joins(&segs[hi], &segs[hi + 1]) {
+            hi += 1;
+        }
+        segs.range(lo..=hi).filter(|s| s.end > from && s.start < to).cloned().collect()
     }
 
     /// Entfernt alles (Dateien werden mit dem Sitzungsordner gelöscht).
@@ -151,26 +160,57 @@ impl RingBuffer {
 mod tests {
     use super::*;
 
-    fn seg(run: u32, start: i64, end: i64) -> Segment {
-        Segment { path: PathBuf::from(format!("nonexistent_{run}_{start}.ts")), run, start, end }
+    const S: i64 = TICKS_PER_SEC;
+
+    fn seg(epoch: u32, start: i64, end: i64) -> Segment {
+        Segment { path: PathBuf::from(format!("nonexistent_{epoch}_{start}.ts")), epoch, start, end }
+    }
+
+    fn starts(v: &[Segment]) -> Vec<i64> {
+        v.iter().map(|s| s.start / S).collect()
     }
 
     #[test]
-    fn select_picks_overlap_in_anchor_run() {
+    fn select_picks_overlap() {
         let rb = RingBuffer::new();
         for i in 0..5 {
-            rb.push(seg(1, i * 10, i * 10 + 10));
+            rb.push(seg(1, i * S, (i + 1) * S));
         }
-        // Lücke durch Neustart, dann Lauf 2
-        for i in 6..9 {
-            rb.push(seg(2, i * 10, i * 10 + 10));
+        let s = rb.select(S + S / 2, 3 * S + S / 2, 3 * S);
+        assert_eq!(starts(&s), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn select_bridges_small_gap_after_restart() {
+        let rb = RingBuffer::new();
+        for i in 0..5 {
+            rb.push(seg(1, i * S, (i + 1) * S));
         }
-        let s = rb.select(15, 35, 30);
-        assert_eq!(s.iter().map(|s| s.start).collect::<Vec<_>>(), vec![10, 20, 30]);
-        // Anker in Lauf 2: Lauf-1-Material wird nicht gemischt
-        let s = rb.select(0, 85, 70);
-        assert!(s.iter().all(|s| s.run == 2));
-        assert_eq!(s.first().unwrap().start, 60);
+        // FFmpeg-Neustart: 3 s Lücke, gleiche Epoche → wird überbrückt
+        for i in 8..11 {
+            rb.push(seg(1, i * S, (i + 1) * S));
+        }
+        let s = rb.select(0, 11 * S, 9 * S);
+        assert_eq!(starts(&s), vec![0, 1, 2, 3, 4, 8, 9, 10]);
+    }
+
+    #[test]
+    fn select_stops_at_large_gap_or_new_epoch() {
+        let rb = RingBuffer::new();
+        for i in 0..3 {
+            rb.push(seg(1, i * S, (i + 1) * S));
+        }
+        // 20 s Lücke → nicht überbrücken
+        for i in 23..26 {
+            rb.push(seg(1, i * S, (i + 1) * S));
+        }
+        // neue Epoche ohne Lücke → nicht mischen
+        for i in 26..28 {
+            rb.push(seg(2, i * S, (i + 1) * S));
+        }
+        assert_eq!(starts(&rb.select(0, 30 * S, 24 * S)), vec![23, 24, 25]);
+        assert_eq!(starts(&rb.select(0, 30 * S, 27 * S)), vec![26, 27]);
+        assert_eq!(starts(&rb.select(0, 30 * S, S)), vec![0, 1, 2]);
     }
 
     #[test]

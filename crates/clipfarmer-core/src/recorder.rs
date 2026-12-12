@@ -15,10 +15,13 @@
 //! und verschiebt alle Bilder darum. Die Segmentzeiten in der CSV-Liste sind damit
 //! "Sekunden seit Anker" und lassen sich exakt auf die QPC-Uhr umrechnen.
 //!
-//! Stürzt FFmpeg ab (z. B. weil ein Spiel die Auflösung wechselt und Desktop
-//! Duplication den Zugriff verliert), startet der Recorder es neu. Der neue Lauf
-//! bekommt eine neue Laufnummer; Material aus verschiedenen Läufen wird nie
-//! zusammengeschnitten.
+//! Stürzt FFmpeg ab (z. B. weil ein Spiel in den Vollbildmodus wechselt und Desktop
+//! Duplication den Zugriff verliert, `887a0026`), startet der Recorder es neu.
+//! Der neue Lauf nutzt **denselben Anker** (dieselbe "Epoche"): seine Zeitstempel
+//! setzen die alten nahtlos fort, nur mit einer Lücke von wenigen Sekunden. So bleibt
+//! der Buffer vor dem Absturz für Clips nutzbar (die Lücke wird ein Standbild, der
+//! Ton läuft synchron weiter). Eine neue Epoche gibt es nur beim planmäßigen
+//! Neustart nach 20 h.
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -39,8 +42,21 @@ use crate::events::EngineEvent;
 use crate::ffmpeg;
 use crate::ringbuffer::{RingBuffer, Segment};
 
-/// Höchste Laufzeit eines FFmpeg-Prozesses (TS-Zeitstempel laufen nach 26,5 h über).
-const MAX_RUN: Duration = Duration::from_secs(20 * 3600);
+/// Höchstes Alter einer Epoche (TS-Zeitstempel laufen 26,5 h nach dem Anker über).
+const MAX_EPOCH: Duration = Duration::from_secs(20 * 3600);
+
+/// Zeitbasis, die sich alle FFmpeg-Läufe bis zum nächsten planmäßigen Neustart teilen.
+struct Epoch {
+    no: u32,
+    anchor: ClockAnchor,
+    started: Instant,
+}
+
+impl Epoch {
+    fn new(no: u32) -> Self {
+        Epoch { no, anchor: ClockAnchor::now(), started: Instant::now() }
+    }
+}
 
 pub struct Recorder {
     stop: Arc<AtomicBool>,
@@ -106,8 +122,14 @@ pub fn build_args(
     a.extend([
         "-g".into(),
         gop.to_string(),
+        // Keyframe je `seg` Sekunden, gemessen ab dem vorigen erzwungenen Keyframe
+        // (nicht ab t=0: in einer Epoche beginnt ein neuer Lauf bei t = Epochenalter).
+        // Ein halbes Bild Toleranz gegen Rundungsfehler.
         "-force_key_frames".into(),
-        format!("expr:gte(t,n_forced*{seg})"),
+        format!(
+            "expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+{seg}-{half}))",
+            half = 0.5 / cfg.video.fps as f64
+        ),
         "-f".into(),
         "segment".into(),
         "-segment_time".into(),
@@ -129,7 +151,6 @@ pub fn build_args(
 
 struct Run {
     child: Child,
-    anchor: ClockAnchor,
     list_path: PathBuf,
     list_pos: u64,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
@@ -138,10 +159,16 @@ struct Run {
     got_first: bool,
 }
 
-fn spawn_run(cfg: &Config, ffmpeg_exe: &Path, pipeline: &Pipeline, dir: &Path, run: u32) -> Result<Run> {
+fn spawn_run(
+    cfg: &Config,
+    ffmpeg_exe: &Path,
+    pipeline: &Pipeline,
+    dir: &Path,
+    run: u32,
+    anchor: &ClockAnchor,
+) -> Result<Run> {
     let list_path = dir.join(format!("r{run:03}.csv"));
     let pattern = dir.join(format!("r{run:03}_%08d.ts"));
-    let anchor = ClockAnchor::now();
     let mut cmd = ffmpeg::command(ffmpeg_exe, cfg.general.ffmpeg_priority);
     cmd.args(build_args(cfg, pipeline, anchor.unix_us, &list_path, &pattern));
     cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
@@ -172,7 +199,6 @@ fn spawn_run(cfg: &Config, ffmpeg_exe: &Path, pipeline: &Pipeline, dir: &Path, r
     let now = Instant::now();
     Ok(Run {
         child,
-        anchor,
         list_path,
         list_pos: 0,
         stderr_tail: tail,
@@ -238,11 +264,12 @@ fn supervise(
     // Keine neuen Segmente in dieser Zeit = FFmpeg hängt.
     let watchdog = Duration::from_secs((seg_secs * 5).max(10));
     let mut run_no: u32 = 0;
+    let mut epoch = Epoch::new(1);
     let mut backoff = Duration::from_secs(1);
 
     while !stop.load(Ordering::SeqCst) {
         run_no += 1;
-        let mut run = match spawn_run(cfg, ffmpeg_exe, pipeline, dir, run_no) {
+        let mut run = match spawn_run(cfg, ffmpeg_exe, pipeline, dir, run_no, &epoch.anchor) {
             Ok(r) => r,
             Err(e) => {
                 let _ = events.send(EngineEvent::Fatal { reason: format!("{e:#}") });
@@ -270,9 +297,9 @@ fn supervise(
                 }
                 ring.push(Segment {
                     path,
-                    run: run_no,
-                    start: run.anchor.video_secs_to_ticks(start),
-                    end: run.anchor.video_secs_to_ticks(end),
+                    epoch: epoch.no,
+                    start: epoch.anchor.video_secs_to_ticks(start),
+                    end: epoch.anchor.video_secs_to_ticks(end),
                 });
                 run.last_segment = Instant::now();
                 if !run.got_first {
@@ -303,10 +330,12 @@ fn supervise(
                 stop_child(&mut run.child);
                 break Some("FFmpeg liefert keine Segmente mehr".into());
             }
-            // Vorbeugender Neustart vor dem TS-Zeitstempel-Überlauf (26,5 h), nur ohne ausstehenden Clip.
-            if run.started.elapsed() > MAX_RUN && ring.pin_floor().is_none() {
-                tracing::info!("Planmäßiger FFmpeg-Neustart nach {} h", MAX_RUN.as_secs() / 3600);
+            // Vorbeugender Neustart mit neuer Epoche vor dem TS-Zeitstempel-Überlauf
+            // (26,5 h nach dem Anker), nur ohne ausstehenden Clip.
+            if epoch.started.elapsed() > MAX_EPOCH && ring.pin_floor().is_none() {
+                tracing::info!("Planmäßiger FFmpeg-Neustart nach {} h", MAX_EPOCH.as_secs() / 3600);
                 stop_child(&mut run.child);
+                epoch = Epoch::new(epoch.no + 1);
                 break Some(String::new());
             }
             std::thread::sleep(Duration::from_millis(200));
