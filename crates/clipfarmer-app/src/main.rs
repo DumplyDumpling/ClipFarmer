@@ -136,7 +136,11 @@ struct App {
     cfg: Config,
     config_path: PathBuf,
     engine: Option<Engine>,
+    /// Engine wird gerade im Hintergrund gestartet (Encoder-Test). Nur dann muss
+    /// "Beenden" auf `EngineStarted` warten.
     starting: bool,
+    /// Die Engine läuft, aber FFmpeg startet nach einer Unterbrechung neu (nur Anzeige).
+    restarting: bool,
     quitting: bool,
     tray: Tray,
     hk_manager: GlobalHotKeyManager,
@@ -197,6 +201,7 @@ impl App {
             e.shutdown();
         }
         self.pending_clips = 0;
+        self.restarting = false;
     }
 
     fn refresh_tray(&mut self) {
@@ -206,6 +211,8 @@ impl App {
             (TrayState::Recording, l.clone())
         } else if self.starting {
             (TrayState::Starting, "Startet …".to_string())
+        } else if self.restarting {
+            (TrayState::Starting, "Aufnahme startet neu …".to_string())
         } else {
             (TrayState::Problem, "Aufnahme läuft nicht".to_string())
         };
@@ -268,13 +275,16 @@ impl App {
         } else if id == t.id_reload {
             self.reload_config();
         } else if id == t.id_quit {
+            tracing::info!("Beenden über das Tray-Menü");
             self.quitting = true;
         }
     }
 
     fn reload_config(&mut self) {
         if self.starting {
-            return; // erst fertig starten lassen
+            tracing::info!("Neu laden übersprungen: Aufnahme startet gerade");
+            notify::info(self.notification(), "ClipFarmer", "Startet gerade – bitte gleich noch einmal neu laden.");
+            return;
         }
         match Config::load_or_create(&self.config_path) {
             Ok(cfg) => {
@@ -296,11 +306,12 @@ impl App {
         match ev {
             EngineEvent::RecordingStarted { encoder, width, height, fps } => {
                 self.recording_label = Some(format!("Aufnahme läuft · {encoder} · {width}×{height} · {fps} fps"));
+                self.restarting = false;
             }
             EngineEvent::RecordingInterrupted { reason } => {
                 tracing::warn!("Aufnahme unterbrochen: {reason}");
                 self.recording_label = None;
-                self.starting = true; // Recorder startet selbst neu
+                self.restarting = true; // Recorder startet selbst neu
             }
             EngineEvent::ClipPending { save_in_secs, .. } => {
                 self.pending_clips += 1;
@@ -330,7 +341,7 @@ impl App {
             }
             EngineEvent::Fatal { reason } => {
                 self.recording_label = None;
-                self.starting = false;
+                self.restarting = false;
                 notify::error(n, "Aufnahme gestoppt", &reason);
             }
         }
@@ -386,6 +397,7 @@ fn run(args: Args, cfg: Config, config_path: PathBuf) -> Result<()> {
         config_path,
         engine: None,
         starting: false,
+        restarting: false,
         quitting: false,
         tray,
         hotkey: None,
