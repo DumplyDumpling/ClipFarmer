@@ -1,0 +1,76 @@
+# ClipFarmer – Konfiguration
+# Alle Werte hier sind die Standardwerte. Entferne das '#' vor einer Zeile, um sie zu ändern.
+# Nach dem Speichern im Tray-Menü "Konfiguration neu laden" klicken (oder ClipFarmer neu starten).
+
+[general]
+# Globale Tastenkombination. Modifier: Ctrl, Shift, Alt, Win. Tasten: A–Z, 0–9, F1–F24, …
+# hotkey = "Ctrl+Shift+F9"
+
+# Rückmeldung nach dem Speichern: "toast", "sound", "both" oder "none".
+# Hinweis: Im Vollbild-Spiel unterdrückt Windows Toasts oft ("Spielmodus"), der Ton kommt trotzdem.
+# notification = "both"
+
+# Pfad zu ffmpeg.exe. Leer = neben ClipFarmer.exe, dann PATH, dann winget-Installation.
+# ffmpeg_path = 'C:\Tools\ffmpeg\bin\ffmpeg.exe'
+
+# Ordner für den Ring-Buffer (temporäre Segmente). Leer = %TEMP%\ClipFarmer
+# temp_dir = 'D:\Temp\ClipFarmer'
+
+# Priorität des Aufnahmeprozesses: "below_normal", "normal", "above_normal", "high".
+# "above_normal" verhindert Ruckler in der Aufnahme, wenn das Spiel die CPU auslastet.
+# ffmpeg_priority = "above_normal"
+
+# Log-Level: "error", "warn", "info", "debug", "trace"
+# log_level = "info"
+
+[video]
+# width = 1920
+# height = 1080
+# fps = 30
+# Videobitrate in kbit/s (12000 = 12 Mbit/s ≈ 1,5 MB pro Sekunde)
+# bitrate_kbps = 12000
+
+# Encoder: "auto", "nvenc" (NVIDIA), "amf" (AMD), "qsv" (Intel), "x264" (CPU, nur Notlösung)
+# encoder = "auto"
+
+# Welcher Monitor (0 = Hauptmonitor)
+# monitor = 0
+# draw_mouse = true
+
+# Segmentlänge = Keyframe-Abstand in Sekunden. Ein Clip beginnt höchstens so viel früher als verlangt.
+# segment_seconds = 1
+
+[clip]
+# seconds_before = 60
+# seconds_after = 30
+# output_dir = '%USERPROFILE%\Videos\ClipFarmer'
+
+# Hotkey während des Nachlaufs erneut gedrückt:
+#   "extend"   = Nachlauf verlängern, ein Clip bis 30 s nach dem letzten Druck
+#   "separate" = für jeden Druck einen eigenen Clip
+# retrigger = "extend"
+
+# Höchstlänge eines verlängerten Clips in Sekunden
+# max_clip_seconds = 300
+
+[audio]
+# enabled = true
+# Systemsound (alles, was über das Ausgabegerät läuft)
+# system = true
+# Teil des Namens des Ausgabegeräts. Leer = Windows-Standardgerät (folgt Gerätewechseln).
+# Mit SteelSeries Sonar: hier das ECHTE Headset eintragen (z. B. "G435"), denn das
+# Standardgerät "Sonar - Gaming" enthält nur den Spiel-Kanal, nicht Chat/Discord.
+# Namen anzeigen:  clipfarmer.exe --list-audio-devices
+# system_device = "G435"
+# Mikrofon als zweite Tonspur
+# microphone = false
+# Teil des Mikrofon-Namens, z. B. "Yeti". Leer = Standard-Aufnahmegerät von Windows.
+# microphone_device = "Yeti"
+# AAC-Bitrate pro Spur in kbit/s
+# bitrate_kbps = 160
+
+# Ton gegenüber dem Bild verschieben, in Millisekunden (positiv = Ton später, negativ = früher).
+# Für feste Latenzen von Audio-Software. Beispiel SteelSeries Sonar mit system_device = echtes
+# Ausgabegerät: Sonar verzögert den Ton um ca. 120 ms → offset_ms = -120.
+# Messen mit:  tools\sync-test.ps1
+# offset_ms = 0
