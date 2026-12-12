@@ -117,6 +117,7 @@ impl Tray {
     }
 
     pub fn set_hotkey_label(&self, hotkey: &str) {
-        self.clip_item.set_text(format!("Clip speichern ({hotkey})"));
+        self.clip_item
+            .set_text(format!("Clip speichern ({hotkey})"));
     }
 }

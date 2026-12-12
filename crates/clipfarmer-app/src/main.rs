@@ -7,6 +7,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod notify;
+mod rawkeys;
 mod tray;
 mod winutil;
 
@@ -24,7 +25,9 @@ use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use tray_icon::TrayIconEvent;
 use tray_icon::menu::{MenuEvent, MenuId};
-use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG, TranslateMessage};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, GetMessageW, MSG, TranslateMessage,
+};
 
 use crate::tray::{Tray, TrayState};
 
@@ -75,7 +78,9 @@ impl Args {
                     .ok_or_else(|| anyhow!("{name} erwartet eine Zahl (Sekunden)"))
             };
             match arg.as_str() {
-                "--config" => a.config = Some(it.next().context("--config erwartet einen Pfad")?.into()),
+                "--config" => {
+                    a.config = Some(it.next().context("--config erwartet einen Pfad")?.into())
+                }
                 "--console" => a.console = true,
                 "--list-audio-devices" => {
                     a.list_devices = true;
@@ -110,11 +115,18 @@ fn init_logging(level: &str, console: bool) {
     let _ = std::fs::create_dir_all(&dir);
     let log = dir.join("clipfarmer.log");
     let _ = std::fs::rename(&log, dir.join("clipfarmer.old.log"));
-    let filter = EnvFilter::try_new(format!("{level},global_hotkey=warn,tray_icon=warn,muda=warn"))
-        .unwrap_or_else(|_| EnvFilter::new("info"));
-    let builder = tracing_subscriber::fmt().with_env_filter(filter).with_ansi(false).with_target(false);
+    let filter = EnvFilter::try_new(format!(
+        "{level},global_hotkey=warn,tray_icon=warn,muda=warn"
+    ))
+    .unwrap_or_else(|_| EnvFilter::new("info"));
+    let builder = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(false)
+        .with_target(false);
     match File::create(&log) {
-        Ok(f) if console => builder.with_writer(Mutex::new(f).and(std::io::stderr)).init(),
+        Ok(f) if console => builder
+            .with_writer(Mutex::new(f).and(std::io::stderr))
+            .init(),
         Ok(f) => builder.with_writer(Mutex::new(f)).init(),
         Err(_) => builder.with_writer(std::io::stderr).init(),
     }
@@ -150,6 +162,10 @@ struct App {
     tray: Tray,
     hk_manager: GlobalHotKeyManager,
     hotkey: Option<HotKey>,
+    /// Kombination für den Raw-Input-Empfänger (None = aus).
+    raw_target: rawkeys::Target,
+    /// Raw-Input-Empfänger läuft.
+    raw_ok: bool,
     waker: Waker,
     events_tx: Sender<EngineEvent>,
     pending_clips: u32,
@@ -165,34 +181,69 @@ impl App {
         self.cfg.general.notification
     }
 
+    /// Meldet den Hotkey auf zwei Wegen an: `RegisterHotKey` (schluckt die Taste, geht
+    /// fast überall) und Raw Input (geht auch in Spielen, die Hotkeys sperren, z. B. LoL).
     fn register_hotkey(&mut self) {
         if let Some(old) = self.hotkey.take() {
             let _ = self.hk_manager.unregister(old);
         }
-        let result = parse_hotkey(&self.cfg.general.hotkey).and_then(|hk| {
-            self.hk_manager
-                .register(hk)
-                .map_err(|e| anyhow!("Hotkey {} nicht registrierbar (von anderem Programm belegt?): {e}", self.cfg.general.hotkey))?;
-            Ok(hk)
-        });
-        match result {
-            Ok(hk) => {
-                tracing::info!("Hotkey: {}", self.cfg.general.hotkey);
-                self.hotkey = Some(hk);
-                self.tray.set_hotkey_label(&self.cfg.general.hotkey);
-            }
+        *self.raw_target.lock().unwrap() = None;
+        let hk = match parse_hotkey(&self.cfg.general.hotkey) {
+            Ok(hk) => hk,
             Err(e) => {
                 tracing::error!("{e:#}");
-                notify::error(self.notification(), "ClipFarmer: Hotkey-Problem", &format!("{e:#}"));
+                notify::error(
+                    self.notification(),
+                    "ClipFarmer: Hotkey-Problem",
+                    &format!("{e:#}"),
+                );
                 self.tray.set_hotkey_label("kein Hotkey");
+                return;
+            }
+        };
+        let raw = if self.raw_ok {
+            rawkeys::Combo::from_hotkey(&hk)
+        } else {
+            None
+        };
+        *self.raw_target.lock().unwrap() = raw;
+        match self.hk_manager.register(hk) {
+            Ok(()) => self.hotkey = Some(hk),
+            Err(e) if raw.is_some() => {
+                tracing::warn!(
+                    "Hotkey {} ist von einem anderen Programm belegt ({e}); er wird nur über Raw Input erkannt",
+                    self.cfg.general.hotkey
+                );
+            }
+            Err(e) => {
+                let msg = format!(
+                    "Hotkey {} nicht registrierbar (von anderem Programm belegt?): {e}",
+                    self.cfg.general.hotkey
+                );
+                tracing::error!("{msg}");
+                notify::error(self.notification(), "ClipFarmer: Hotkey-Problem", &msg);
+                self.tray.set_hotkey_label("kein Hotkey");
+                return;
             }
         }
+        tracing::info!(
+            "Hotkey: {} (RegisterHotKey: {}, Raw Input: {})",
+            self.cfg.general.hotkey,
+            if self.hotkey.is_some() { "ja" } else { "nein" },
+            if raw.is_some() { "ja" } else { "nein" }
+        );
+        self.tray.set_hotkey_label(&self.cfg.general.hotkey);
+    }
+
+    fn hotkey_active(&self) -> bool {
+        self.hotkey.is_some() || self.raw_target.lock().unwrap().is_some()
     }
 
     fn start_engine(&mut self) {
         self.starting = true;
         self.recording_label = None;
-        self.tray.set_state(TrayState::Starting, "Startet (Encoder-Test) …");
+        self.tray
+            .set_state(TrayState::Starting, "Startet (Encoder-Test) …");
         let (cfg, tx, w) = (self.cfg.clone(), self.events_tx.clone(), self.waker.clone());
         std::thread::Builder::new()
             .name("engine-start".into())
@@ -205,7 +256,8 @@ impl App {
 
     fn stop_engine(&mut self) {
         if let Some(e) = self.engine.take() {
-            self.tray.set_state(TrayState::Starting, "Beende Aufnahme …");
+            self.tray
+                .set_state(TrayState::Starting, "Beende Aufnahme …");
             e.shutdown();
         }
         self.pending_clips = 0;
@@ -232,7 +284,10 @@ impl App {
             AppMsg::Clip(req) => {
                 // Tastenwiederholung/Prellen abfangen.
                 if req.trigger == Trigger::Hotkey {
-                    if self.last_hotkey.is_some_and(|t| t.elapsed() < Duration::from_millis(400)) {
+                    if self
+                        .last_hotkey
+                        .is_some_and(|t| t.elapsed() < Duration::from_millis(400))
+                    {
                         return;
                     }
                     self.last_hotkey = Some(Instant::now());
@@ -256,12 +311,14 @@ impl App {
                             engine.shutdown();
                         } else {
                             self.engine = Some(engine);
-                            self.tray.set_state(TrayState::Starting, "Aufnahme startet …");
+                            self.tray
+                                .set_state(TrayState::Starting, "Aufnahme startet …");
                         }
                     }
                     Err(e) => {
                         tracing::error!("Start fehlgeschlagen: {e}");
-                        self.tray.set_state(TrayState::Problem, "Fehler – siehe Log");
+                        self.tray
+                            .set_state(TrayState::Problem, "Fehler – siehe Log");
                         notify::error(self.notification(), "ClipFarmer konnte nicht starten", &e);
                     }
                 }
@@ -277,7 +334,11 @@ impl App {
 
     fn handle_ipc(&mut self, req: Request) -> Response {
         match req {
-            Request::Status => Response { ok: true, error: None, status: Some(self.status()) },
+            Request::Status => Response {
+                ok: true,
+                error: None,
+                status: Some(self.status()),
+            },
             Request::Clip => {
                 self.handle(AppMsg::Clip(ClipRequest::now(Trigger::Tray)));
                 Response::ok()
@@ -315,7 +376,11 @@ impl App {
             seconds_before: self.cfg.clip.seconds_before,
             seconds_after: self.cfg.clip.seconds_after,
             pending_clips: self.pending_clips,
-            hotkey: if self.hotkey.is_some() { self.cfg.general.hotkey.clone() } else { String::new() },
+            hotkey: if self.hotkey_active() {
+                self.cfg.general.hotkey.clone()
+            } else {
+                String::new()
+            },
             clips_saved: self.clips_saved,
             last_clip: self.last_clip.clone(),
             last_error: self.last_error.clone(),
@@ -326,7 +391,11 @@ impl App {
             let st = e.status();
             s.encoder = st.encoder;
             s.buffered_secs = st.buffered_secs;
-            s.tracks = st.audio_devices.into_iter().map(|(name, device)| TrackStatus { name, device }).collect();
+            s.tracks = st
+                .audio_devices
+                .into_iter()
+                .map(|(name, device)| TrackStatus { name, device })
+                .collect();
         }
         s
     }
@@ -369,7 +438,11 @@ impl App {
             }
             Err(e) => {
                 tracing::error!("{e:#}");
-                notify::error(self.notification(), "Konfiguration fehlerhaft", &format!("{e:#}"));
+                notify::error(
+                    self.notification(),
+                    "Konfiguration fehlerhaft",
+                    &format!("{e:#}"),
+                );
                 Err(format!("{e:#}"))
             }
         }
@@ -378,8 +451,15 @@ impl App {
     fn handle_engine_event(&mut self, ev: EngineEvent) {
         let n = self.notification();
         match ev {
-            EngineEvent::RecordingStarted { encoder, width, height, fps } => {
-                self.recording_label = Some(format!("Aufnahme läuft · {encoder} · {width}×{height} · {fps} fps"));
+            EngineEvent::RecordingStarted {
+                encoder,
+                width,
+                height,
+                fps,
+            } => {
+                self.recording_label = Some(format!(
+                    "Aufnahme läuft · {encoder} · {width}×{height} · {fps} fps"
+                ));
                 self.restarting = false;
             }
             EngineEvent::RecordingInterrupted { reason } => {
@@ -389,17 +469,29 @@ impl App {
             }
             EngineEvent::ClipPending { save_in_secs, .. } => {
                 self.pending_clips += 1;
-                notify::info(n, "Clip vorgemerkt", &format!("Wird in {save_in_secs:.0} s gespeichert."));
+                notify::info(
+                    n,
+                    "Clip vorgemerkt",
+                    &format!("Wird in {save_in_secs:.0} s gespeichert."),
+                );
             }
             EngineEvent::ClipExtended { save_in_secs } => {
-                notify::info(n, "Clip verlängert", &format!("Wird in {save_in_secs:.0} s gespeichert."));
+                notify::info(
+                    n,
+                    "Clip verlängert",
+                    &format!("Wird in {save_in_secs:.0} s gespeichert."),
+                );
             }
             EngineEvent::ClipSaved(s) => {
                 self.pending_clips = self.pending_clips.saturating_sub(1);
                 self.clips_saved += 1;
                 self.last_clip = Some(s.path.to_string_lossy().into_owned());
                 self.last_error = None;
-                let name = s.path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                let name = s
+                    .path
+                    .file_name()
+                    .map(|f| f.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 let mut text = format!(
                     "{name}\n{:.0} s ({:.0} s davor + {:.0} s danach) · {:.0} MB",
                     s.duration_secs,
@@ -431,11 +523,18 @@ impl App {
 /// Startet die Oberfläche (liegt neben clipfarmer.exe). Läuft sie schon, holt sie
 /// sich selbst in den Vordergrund (Einzelinstanz der Oberfläche).
 fn open_ui() {
-    let Some(ui) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("clipfarmer-ui.exe"))) else {
+    let Some(ui) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("clipfarmer-ui.exe")))
+    else {
         return;
     };
     if !ui.is_file() {
-        winutil::message_box("ClipFarmer", &format!("Oberfläche nicht gefunden:\n{}", ui.display()), true);
+        winutil::message_box(
+            "ClipFarmer",
+            &format!("Oberfläche nicht gefunden:\n{}", ui.display()),
+            true,
+        );
         return;
     }
     if let Err(e) = std::process::Command::new(&ui).spawn() {
@@ -445,18 +544,24 @@ fn open_ui() {
 
 fn run(args: Args, cfg: Config, config_path: PathBuf) -> Result<()> {
     let (tx, rx): (Sender<AppMsg>, Receiver<AppMsg>) = crossbeam_channel::unbounded();
-    let waker = Waker { tx, thread_id: winutil::current_thread_id() };
+    let waker = Waker {
+        tx,
+        thread_id: winutil::current_thread_id(),
+    };
 
     // Hotkey- und Menü-Ereignisse kommen aus Fensterprozeduren dieses Threads.
     // Der Zeitstempel wird sofort genommen, nicht erst bei der Verarbeitung.
     let w = waker.clone();
     GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
         if e.state() == HotKeyState::Pressed {
+            tracing::info!("Hotkey erkannt (RegisterHotKey)");
             w.send(AppMsg::Clip(ClipRequest::now(Trigger::Hotkey)));
         }
     }));
     let w = waker.clone();
-    MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| w.send(AppMsg::Menu(e.id)))));
+    MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
+        w.send(AppMsg::Menu(e.id))
+    })));
     let w = waker.clone();
     TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
         if matches!(e, TrayIconEvent::DoubleClick { .. }) {
@@ -469,24 +574,29 @@ fn run(args: Args, cfg: Config, config_path: PathBuf) -> Result<()> {
     ipc::serve(move |req| {
         let (tx, rx) = crossbeam_channel::bounded(1);
         w.send(AppMsg::Ipc(req, tx));
-        rx.recv_timeout(Duration::from_secs(15)).unwrap_or_else(|_| Response::err("Keine Antwort (beschäftigt)"))
+        rx.recv_timeout(Duration::from_secs(15))
+            .unwrap_or_else(|_| Response::err("Keine Antwort (beschäftigt)"))
     })?;
 
     // Ereignisse aus dem Kern weiterreichen (ein Kanal für alle Engine-Neustarts).
     let (events_tx, events_rx) = crossbeam_channel::unbounded::<EngineEvent>();
     let w = waker.clone();
-    std::thread::Builder::new().name("events".into()).spawn(move || {
-        for ev in events_rx {
-            w.send(AppMsg::Engine(ev));
-        }
-    })?;
+    std::thread::Builder::new()
+        .name("events".into())
+        .spawn(move || {
+            for ev in events_rx {
+                w.send(AppMsg::Engine(ev));
+            }
+        })?;
 
     for secs in &args.trigger_after {
         let (w, secs) = (waker.clone(), *secs);
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs_f64(secs));
             tracing::info!("Test-Auslöser nach {secs} s");
-            w.send(AppMsg::Clip(ClipRequest::now(Trigger::Auto(format!("--trigger-after {secs}")))));
+            w.send(AppMsg::Clip(ClipRequest::now(Trigger::Auto(format!(
+                "--trigger-after {secs}"
+            )))));
         });
     }
     if let Some(secs) = args.exit_after {
@@ -498,8 +608,24 @@ fn run(args: Args, cfg: Config, config_path: PathBuf) -> Result<()> {
         });
     }
 
+    // Zweiter Weg für den Hotkey (siehe rawkeys.rs).
+    let raw_target: rawkeys::Target = Default::default();
+    let w = waker.clone();
+    let raw_ok = match rawkeys::spawn(raw_target.clone(), move || {
+        tracing::info!("Hotkey erkannt (Raw Input)");
+        w.send(AppMsg::Clip(ClipRequest::now(Trigger::Hotkey)));
+    }) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!("{e:#} – Hotkey nur über RegisterHotKey");
+            false
+        }
+    };
+
     let tray = Tray::new(&cfg.general.hotkey)?;
     let mut app = App {
+        raw_target,
+        raw_ok,
         hk_manager: GlobalHotKeyManager::new().map_err(|e| anyhow!("Hotkey-System: {e}"))?,
         cfg,
         config_path,
@@ -584,11 +710,18 @@ fn main() {
     // Zuerst prüfen: eine zweite Instanz darf das Log der ersten nicht anfassen.
     let Some(_instance) = winutil::SingleInstance::acquire() else {
         eprintln!("ClipFarmer läuft bereits.");
-        winutil::message_box("ClipFarmer", "ClipFarmer läuft bereits (Symbol im Infobereich der Taskleiste).", false);
+        winutil::message_box(
+            "ClipFarmer",
+            "ClipFarmer läuft bereits (Symbol im Infobereich der Taskleiste).",
+            false,
+        );
         return;
     };
 
-    let config_path = args.config.clone().unwrap_or_else(paths::default_config_path);
+    let config_path = args
+        .config
+        .clone()
+        .unwrap_or_else(paths::default_config_path);
     let cfg = match Config::load_or_create(&config_path) {
         Ok(c) => c,
         Err(e) => {
@@ -598,7 +731,11 @@ fn main() {
         }
     };
     init_logging(&cfg.general.log_level, args.console);
-    tracing::info!("ClipFarmer {} – Konfiguration: {}", env!("CARGO_PKG_VERSION"), config_path.display());
+    tracing::info!(
+        "ClipFarmer {} – Konfiguration: {}",
+        env!("CARGO_PKG_VERSION"),
+        config_path.display()
+    );
 
     if let Err(e) = run(args, cfg, config_path) {
         tracing::error!("{e:#}");

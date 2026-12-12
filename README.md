@@ -30,6 +30,12 @@ ClipFarmer fasst kein Spiel an:
   gerade Ton haben, kommt aus der Audio-Sitzungsliste von Windows und aus einer
   Prozessliste (Toolhelp-Snapshot: nur Name und Eltern-PID). Es wird kein Handle auf
   einen Spielprozess geöffnet.
+- Der **Hotkey** wird zweimal angemeldet. Zum einen über `RegisterHotKey`. Zum anderen über
+  **Raw Input** (`RIDEV_INPUTSINK`), die normale Windows-Schnittstelle für Tastatureingaben,
+  die auch Discord & Co. nutzen. Raw Input ist nötig, weil manche Spiele (League of Legends
+  im Match) mit `RIDEV_NOHOTKEYS` alle Hotkeys anderer Programme sperren. Raw Input liefert
+  nur eine Kopie der Tastenereignisse: kein Hook, keine DLL in einem anderen Prozess, keine
+  Taste wird verändert oder zurückgehalten.
 - Den **Spielnamen** für die Bibliothek nimmt ClipFarmer beim Tastendruck aus dem Titel des
   Vordergrundfensters (`GetWindowText`), wie es jede Taskleiste tut.
 - **Nicht** dabei: Injektion in Spielprozesse, Lesen von Spielspeicher, Hooks in
@@ -334,6 +340,10 @@ auf, also dieselbe Funktion wie der Hotkey.
   der Clip nach der Lücke.
 - **Ausgabegerät gewechselt** (z. B. Headset eingesteckt): Der Loopback folgt dem neuen
   Standardgerät innerhalb von 2 s.
+- **Spiel sperrt Hotkeys** (z. B. League of Legends im Match): Der Hotkey wird dann über
+  Raw Input erkannt. Im Log steht „Hotkey erkannt (Raw Input)“ statt „(RegisterHotKey)“.
+  Ist die Kombination von einem anderen Programm belegt, funktioniert sie trotzdem über Raw
+  Input; sie wird dann aber nicht verschluckt, das Spiel sieht die Taste also auch.
 - **ClipFarmer zweimal gestartet:** Die zweite Instanz meldet „läuft bereits“ und beendet sich.
 
 ---

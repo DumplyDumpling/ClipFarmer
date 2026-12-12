@@ -32,7 +32,12 @@ impl SingleInstance {
     pub fn acquire() -> Option<Self> {
         // SAFETY: Name ist ein gültiger String; das Handle wird bis Prozessende gehalten.
         unsafe {
-            let h = CreateMutexW(None, true, &HSTRING::from("Local\\ClipFarmer.SingleInstance")).ok()?;
+            let h = CreateMutexW(
+                None,
+                true,
+                &HSTRING::from("Local\\ClipFarmer.SingleInstance"),
+            )
+            .ok()?;
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 return None;
             }
@@ -48,7 +53,12 @@ pub fn attach_console() -> bool {
 }
 
 pub fn message_box(title: &str, text: &str, error: bool) {
-    let style = MB_OK | if error { MB_ICONERROR } else { MB_ICONINFORMATION };
+    let style = MB_OK
+        | if error {
+            MB_ICONERROR
+        } else {
+            MB_ICONINFORMATION
+        };
     // SAFETY: Strings leben während des Aufrufs.
     unsafe {
         MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), style);

@@ -27,9 +27,17 @@ fn toast(title: &str, text: &str) {
 fn sound(alias: &str) {
     // SAFETY: Alias-String lebt während des Aufrufs; SND_ASYNC kopiert ihn nicht weiter.
     unsafe {
-        let ok = PlaySoundW(&HSTRING::from(alias), None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
+        let ok = PlaySoundW(
+            &HSTRING::from(alias),
+            None,
+            SND_ALIAS | SND_ASYNC | SND_NODEFAULT,
+        );
         if !ok.as_bool() {
-            let _ = PlaySoundW(&HSTRING::from("SystemAsterisk"), None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT);
+            let _ = PlaySoundW(
+                &HSTRING::from("SystemAsterisk"),
+                None,
+                SND_ALIAS | SND_ASYNC | SND_NODEFAULT,
+            );
         }
     }
 }
