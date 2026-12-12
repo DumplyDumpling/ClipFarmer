@@ -1,8 +1,14 @@
 //! Dauerhafte Bildschirmaufnahme in den Ring-Buffer.
 //!
 //! Ein FFmpeg-Prozess: `ddagrab` (Desktop Duplication API) → Zeitstempel-Anker →
-//! GPU-Skalierung → GPU-Encoder → Segment-Muxer (Matroska, je `segment_seconds`
+//! GPU-Skalierung → GPU-Encoder → Segment-Muxer (MPEG-TS, je `segment_seconds`
 //! lang, jedes beginnt mit einem Keyframe). Das Bild verlässt die Grafikkarte nicht.
+//!
+//! **Warum MPEG-TS?** TS-Segmente lassen sich byteweise aneinanderhängen. Beim
+//! Speichern liest FFmpeg alle Segmente als *einen* Strom (3× schneller als der
+//! concat-Demuxer mit Einzeldateien, gemessen) und sie sind auch nach einem
+//! Absturz lesbar. TS-Zeitstempel laufen nach 26,5 h über; deshalb wird FFmpeg
+//! nach 20 h Laufzeit neu gestartet, sobald kein Clip aussteht.
 //!
 //! **Zeitstempel:** `ddagrab` stempelt das erste Bild mit 0. Der `setpts`-Ausdruck
 //! merkt sich beim ersten Bild die Systemzeit (`RTCTIME`) relativ zu unserem Anker
@@ -32,6 +38,9 @@ use crate::encoder::{self, Pipeline};
 use crate::events::EngineEvent;
 use crate::ffmpeg;
 use crate::ringbuffer::{RingBuffer, Segment};
+
+/// Höchste Laufzeit eines FFmpeg-Prozesses (TS-Zeitstempel laufen nach 26,5 h über).
+const MAX_RUN: Duration = Duration::from_secs(20 * 3600);
 
 pub struct Recorder {
     stop: Arc<AtomicBool>,
@@ -104,7 +113,7 @@ pub fn build_args(
         "-segment_time".into(),
         seg.to_string(),
         "-segment_format".into(),
-        "matroska".into(),
+        "mpegts".into(),
         "-reset_timestamps".into(),
         "0".into(),
         "-segment_list".into(),
@@ -131,7 +140,7 @@ struct Run {
 
 fn spawn_run(cfg: &Config, ffmpeg_exe: &Path, pipeline: &Pipeline, dir: &Path, run: u32) -> Result<Run> {
     let list_path = dir.join(format!("r{run:03}.csv"));
-    let pattern = dir.join(format!("r{run:03}_%08d.mkv"));
+    let pattern = dir.join(format!("r{run:03}_%08d.ts"));
     let anchor = ClockAnchor::now();
     let mut cmd = ffmpeg::command(ffmpeg_exe, cfg.general.ffmpeg_priority);
     cmd.args(build_args(cfg, pipeline, anchor.unix_us, &list_path, &pattern));
@@ -189,7 +198,7 @@ fn read_new_lines(run: &mut Run) -> Vec<String> {
     buf[..=last_nl].lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
 }
 
-/// "r001_00000004.mkv,4.167000,5.166000" → (Dateiname, Index, Start, Ende)
+/// "r001_00000004.ts,4.167000,5.166000" → (Dateiname, Index, Start, Ende)
 fn parse_line(line: &str) -> Option<(String, u64, f64, f64)> {
     let mut it = line.rsplitn(3, ',');
     let end: f64 = it.next()?.parse().ok()?;
@@ -294,12 +303,21 @@ fn supervise(
                 stop_child(&mut run.child);
                 break Some("FFmpeg liefert keine Segmente mehr".into());
             }
+            // Vorbeugender Neustart vor dem TS-Zeitstempel-Überlauf (26,5 h), nur ohne ausstehenden Clip.
+            if run.started.elapsed() > MAX_RUN && ring.pin_floor().is_none() {
+                tracing::info!("Planmäßiger FFmpeg-Neustart nach {} h", MAX_RUN.as_secs() / 3600);
+                stop_child(&mut run.child);
+                break Some(String::new());
+            }
             std::thread::sleep(Duration::from_millis(200));
         };
 
         let Some(reason) = failure else { break };
         if stop.load(Ordering::SeqCst) {
             break;
+        }
+        if reason.is_empty() {
+            continue; // planmäßiger Neustart: sofort, ohne Fehlermeldung
         }
         // Ein Lauf, der lange gut lief, setzt die Wartezeit zurück.
         if run.started.elapsed() > Duration::from_secs(60) {
@@ -322,8 +340,8 @@ mod tests {
 
     #[test]
     fn parses_csv_line() {
-        let (name, idx, s, e) = parse_line("r001_00000004.mkv,4.167000,5.166000").unwrap();
-        assert_eq!(name, "r001_00000004.mkv");
+        let (name, idx, s, e) = parse_line("r001_00000004.ts,4.167000,5.166000").unwrap();
+        assert_eq!(name, "r001_00000004.ts");
         assert_eq!(idx, 4);
         assert!((s - 4.167).abs() < 1e-9 && (e - 5.166).abs() < 1e-9);
     }

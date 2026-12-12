@@ -152,7 +152,7 @@ mod tests {
     use super::*;
 
     fn seg(run: u32, start: i64, end: i64) -> Segment {
-        Segment { path: PathBuf::from(format!("nonexistent_{run}_{start}.mkv")), run, start, end }
+        Segment { path: PathBuf::from(format!("nonexistent_{run}_{start}.ts")), run, start, end }
     }
 
     #[test]

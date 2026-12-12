@@ -6,7 +6,7 @@ use std::io::Read;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -86,9 +86,34 @@ pub struct Finished {
 }
 
 /// Führt FFmpeg aus und wartet höchstens `timeout`. stdout wird verworfen.
-pub fn run(mut cmd: Command, timeout: Duration) -> Result<Finished> {
-    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+pub fn run(cmd: Command, timeout: Duration) -> Result<Finished> {
+    run_inner(cmd, timeout, None)
+}
+
+/// Wie [`run`], aber `feed` schreibt in einem eigenen Thread in FFmpegs stdin
+/// (Eingabe `-i pipe:0`). Schließt FFmpeg die Pipe vorzeitig (z. B. wegen `-t`),
+/// ist das kein Fehler.
+pub fn run_fed<F>(cmd: Command, timeout: Duration, feed: F) -> Result<Finished>
+where
+    F: FnOnce(ChildStdin) -> std::io::Result<()> + Send + 'static,
+{
+    run_inner(cmd, timeout, Some(Box::new(feed)))
+}
+
+type Feeder = Box<dyn FnOnce(ChildStdin) -> std::io::Result<()> + Send>;
+
+fn run_inner(mut cmd: Command, timeout: Duration, feed: Option<Feeder>) -> Result<Finished> {
+    let stdin = if feed.is_some() { Stdio::piped() } else { Stdio::null() };
+    cmd.stdin(stdin).stdout(Stdio::null()).stderr(Stdio::piped());
     let mut child = spawn(&mut cmd)?;
+    if let Some(feed) = feed {
+        let pipe = child.stdin.take().expect("stdin piped");
+        std::thread::spawn(move || {
+            if let Err(e) = feed(pipe) {
+                tracing::debug!("FFmpeg-Eingabe beendet: {e}");
+            }
+        });
+    }
     let mut stderr_pipe = child.stderr.take().expect("stderr piped");
     let reader = std::thread::spawn(move || {
         let mut s = String::new();

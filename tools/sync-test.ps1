@@ -60,9 +60,10 @@ $clip = Get-ChildItem "$work\clips\*.mp4" | Select-Object -First 1
 if (-not $clip) { throw "Kein Clip entstanden – siehe $env:LOCALAPPDATA\ClipFarmer\clipfarmer.log" }
 
 # Bild: Einschaltmomente des Quadrats (Bildmitte), Ton: Beginn jedes Pieps.
+# Der Bandpass um 1 kHz blendet anderen Ton (Musik, Chat) aus, der gleichzeitig läuft.
 $v = & ffmpeg -hide_banner -i $clip.FullName -vf "crop=200:200:860:440,blackdetect=d=0.02:pix_th=0.5" -an -f null - 2>&1 |
     Select-String 'black_end:([\d.]+)' | ForEach-Object { [double]$_.Matches[0].Groups[1].Value }
-$a = & ffmpeg -hide_banner -i $clip.FullName -af "silencedetect=n=-45dB:d=0.3" -vn -f null - 2>&1 |
+$a = & ffmpeg -hide_banner -i $clip.FullName -af "bandpass=f=1000:width_type=h:w=60,bandpass=f=1000:width_type=h:w=60,silencedetect=n=-50dB:d=0.3" -vn -f null - 2>&1 |
     Select-String 'silence_end: ([\d.]+)' | ForEach-Object { [double]$_.Matches[0].Groups[1].Value }
 
 $dur = [double](& ffprobe -v error -show_entries format=duration -of csv=p=0 $clip.FullName)
@@ -76,6 +77,8 @@ if (-not $d) { throw "Keine Blitz/Piep-Paare gefunden (Ton stumm? anderes Ausgab
 $st = $d | Measure-Object -Average -Minimum -Maximum
 Write-Host ""
 Write-Host ("Ton minus Bild je Blitz (ms): " + ($d -join ', '))
-Write-Host ("Mittel {0:N0} ms · min {1} ms · max {2} ms · {3} Messungen" -f $st.Average, $st.Minimum, $st.Maximum, $st.Count)
+$sorted = @($d | Sort-Object); $median = $sorted[[int][math]::Floor($sorted.Count / 2)]
+Write-Host ("Median {0} ms · Mittel {1:N0} ms · min {2} ms · max {3} ms · {4} Messungen" -f $median, $st.Average, $st.Minimum, $st.Maximum, $st.Count)
+Write-Host "Der Median ist maßgeblich (robust gegen Ausreißer durch anderen Ton, der gleichzeitig läuft)."
 Write-Host "Positiv = Ton kommt später als das Bild. Unter ±45 ms gilt als lippensynchron."
 Write-Host "(Enthält auch den Versatz des Testplayers ffplay selbst, typ. ±20 ms.)"

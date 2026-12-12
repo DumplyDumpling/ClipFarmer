@@ -153,14 +153,16 @@ fn run(ctx: ClipContext, rx: Receiver<ClipRequest>) {
             }
             let p = pending.remove(i);
             counter += 1;
+            let started = std::time::Instant::now();
             let ev = match save(&ctx, &p, counter) {
                 Ok(saved) => {
                     tracing::info!(
-                        "Clip gespeichert: {} ({:.1} s, {:.1} s davor, {:.1} s danach)",
+                        "Clip gespeichert: {} ({:.1} s, {:.1} s davor, {:.1} s danach; Speichern dauerte {:.1} s)",
                         saved.path.display(),
                         saved.duration_secs,
                         saved.before_secs,
-                        saved.after_secs
+                        saved.after_secs,
+                        started.elapsed().as_secs_f64()
                     );
                     EngineEvent::ClipSaved(saved)
                 }
@@ -204,22 +206,6 @@ fn save(ctx: &ClipContext, p: &Pending, counter: u32) -> Result<SavedClip> {
     let work = ctx.work_dir.join(format!("clip_{counter:04}"));
     std::fs::create_dir_all(&work).with_context(|| format!("{} anlegen", work.display()))?;
     let result = (|| -> Result<SavedClip> {
-        // Videosegmente für den concat-Demuxer auflisten. Die Dauer muss explizit
-        // angegeben werden: wegen -copyts steht in jedem Segment das *absolute* Ende
-        // als Dauer, und der Demuxer würde die Segmente falsch aneinanderreihen.
-        let frame = TICKS_PER_SEC / cfg.video.fps.max(1) as i64;
-        let mut list = String::from("ffconcat version 1.0\n");
-        for (i, s) in segs.iter().enumerate() {
-            let path = s.path.to_string_lossy().replace('\\', "/").replace('\'', r"'\''");
-            let d = match segs.get(i + 1) {
-                Some(next) => next.start - s.start,
-                None => s.end - s.start + frame,
-            };
-            list.push_str(&format!("file '{path}'\nduration {:.6}\n", clock::secs(d)));
-        }
-        let list_path = work.join("video.ffconcat");
-        std::fs::write(&list_path, list)?;
-
         // Ton exakt für [v_start, v_end) aus den Puffern holen. offset_ms > 0 heißt
         // "Ton später": dann stammt der Ton an Clip-Position x von Echtzeit x − offset.
         let off = cfg.audio.offset_ms as i64 * clock::TICKS_PER_MS;
@@ -237,9 +223,9 @@ fn save(ctx: &ClipContext, p: &Pending, counter: u32) -> Result<SavedClip> {
         let part_path = final_path.with_extension("mp4.part");
 
         // Beim Speichern nicht mit dem Spiel um CPU konkurrieren.
+        // Video: alle TS-Segmente hintereinander als ein Strom über stdin.
         let mut cmd = ffmpeg::command(&ctx.ffmpeg, Priority::BelowNormal);
-        cmd.args(["-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i"]);
-        cmd.arg(&list_path);
+        cmd.args(["-loglevel", "error", "-y", "-f", "mpegts", "-i", "pipe:0"]);
         for (path, _) in &audio_inputs {
             cmd.args(["-f", "s16le", "-ar", &SAMPLE_RATE.to_string(), "-ac", &CHANNELS.to_string(), "-i"]);
             cmd.arg(path);
@@ -259,7 +245,14 @@ fn save(ctx: &ClipContext, p: &Pending, counter: u32) -> Result<SavedClip> {
         }
         cmd.args(["-t", &format!("{dur:.3}"), "-movflags", "+faststart", "-f", "mp4"]);
         cmd.arg(&part_path);
-        let res = ffmpeg::run(cmd, Duration::from_secs(120))?;
+        let seg_paths: Vec<PathBuf> = segs.iter().map(|s| s.path.clone()).collect();
+        let res = ffmpeg::run_fed(cmd, Duration::from_secs(120), move |mut stdin| {
+            for p in &seg_paths {
+                let mut f = std::fs::File::open(p)?;
+                std::io::copy(&mut f, &mut stdin)?;
+            }
+            Ok(())
+        })?;
         if !res.success {
             let _ = std::fs::remove_file(&part_path);
             bail!("FFmpeg: {}", ffmpeg::tail(&res.stderr, 3));
