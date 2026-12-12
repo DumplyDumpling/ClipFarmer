@@ -4,6 +4,8 @@
 const { invoke, convertFileSrc } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const $ = (id) => document.getElementById(id);
+window.addEventListener('error', (e) => invoke('log_js', { msg: `${e.message} (${e.filename}:${e.lineno})` }));
+window.addEventListener('unhandledrejection', (e) => invoke('log_js', { msg: 'Promise: ' + String(e.reason) }));
 
 // ------------------------------------------------------------------ Helfer
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -198,7 +200,6 @@ $('btn-open-dir').addEventListener('click', () => lib.dir && invoke('open_path',
 
 // ------------------------------------------------------------------ Editor
 let ed = null;
-let playSelection = false;
 const video = $('video');
 
 function openEditor(clip) {
@@ -210,7 +211,8 @@ function openEditor(clip) {
     end: dur,
     tracks: clip.audio_tracks.map((name, index) => ({
       index, name,
-      // Standard: alle Einzelspuren mischen; "Gesamt" nur, wenn es nichts anderes gibt.
+      // Standard: alle Einzelspuren mischen; "Gesamt" nur, wenn es nichts anderes gibt
+      // (sonst wäre alles doppelt).
       on: name === 'Gesamt' ? individual === 0 : true,
       vol: 100,
     })),
@@ -219,74 +221,292 @@ function openEditor(clip) {
   $('x-result').classList.add('hidden');
   $('x-progress').classList.add('hidden');
   $('ed-name').value = clip.name;
+  video.muted = true; // Ton kommt aus dem Mischer (alle Spuren)
   video.src = convertFileSrc(clip.path);
   renderTracks();
   updateTrim();
   show('editor');
+  setupMixer(clip);
 }
+
+// ---- Live-Mischer: jede Tonspur als eigenes <audio>, über Web Audio gemischt
+// (Lautstärke bis 200 %, Pegelanzeige), synchron zum stummen Video.
+let mixer = null;
+let mixerToken = 0;
+let actx = null;
+
+function teardownMixer() {
+  mixerToken++;
+  if (!mixer) return;
+  for (const p of mixer.players) {
+    p.audio.pause();
+    p.audio.removeAttribute('src');
+    p.audio.load();
+    try { p.source.disconnect(); p.gain.disconnect(); } catch (_) { /* schon getrennt */ }
+  }
+  mixer = null;
+}
+
+async function setupMixer(clip) {
+  teardownMixer();
+  const token = mixerToken;
+  if (!clip.audio_tracks.length) { $('mix-info').textContent = 'Clip hat keinen Ton.'; return; }
+  $('mix-info').textContent = 'Spuren werden geladen …';
+  let files;
+  try {
+    files = await invoke('preview_tracks', { path: clip.path, tracks: clip.audio_tracks.length });
+  } catch (e) {
+    if (token !== mixerToken) return;
+    $('mix-info').textContent = 'Live-Mischung nicht verfügbar (' + e + '). Du hörst nur Spur 1; der Export mischt trotzdem richtig.';
+    video.muted = false;
+    return;
+  }
+  if (token !== mixerToken) return;
+  actx = actx || new AudioContext();
+  const players = files.map((f) => {
+    const audio = new Audio();
+    audio.crossOrigin = 'anonymous';
+    audio.preload = 'auto';
+    audio.src = convertFileSrc(f);
+    const source = actx.createMediaElementSource(audio);
+    const analyser = actx.createAnalyser();
+    analyser.fftSize = 1024;
+    const gain = actx.createGain();
+    source.connect(analyser);      // Pegel vor der Lautstärke: zeigt, ob auf der Spur etwas ist
+    source.connect(gain).connect(actx.destination);
+    return { audio, source, analyser, gain, buf: new Float32Array(analyser.fftSize) };
+  });
+  mixer = { players };
+  applyGains();
+  syncAudio(true);
+  if (!video.paused) playAudio();
+  $('mix-info').textContent = 'Häkchen = Spur hörbar und im Export. So wie du es hörst, wird es exportiert.';
+}
+
+function applyGains() {
+  if (!mixer) return;
+  ed.tracks.forEach((t, i) => {
+    const p = mixer.players[i];
+    if (p) p.gain.gain.value = t.on ? t.vol / 100 : 0;
+  });
+}
+
+function syncAudio(force) {
+  if (!mixer) return;
+  for (const p of mixer.players) {
+    if (force || Math.abs(p.audio.currentTime - video.currentTime) > 0.08) {
+      p.audio.currentTime = video.currentTime;
+    }
+  }
+}
+
+function playAudio() {
+  if (!mixer) return;
+  actx.resume();
+  syncAudio(true);
+  for (const p of mixer.players) p.audio.play().catch(() => {});
+}
+
+function pauseAudio() {
+  if (!mixer) return;
+  for (const p of mixer.players) p.audio.pause();
+}
+
+video.addEventListener('play', () => {
+  // Wiedergabe auf den Ausschnitt begrenzen: außerhalb → am Start beginnen.
+  if ($('v-limit').checked && ed && (video.currentTime < ed.start - 0.05 || video.currentTime >= ed.end - 0.05)) {
+    video.currentTime = ed.start;
+  }
+  playAudio();
+  $('v-play').textContent = '❚❚ Pause';
+});
+video.addEventListener('pause', () => { pauseAudio(); $('v-play').textContent = '▶ Play'; });
+video.addEventListener('seeking', () => syncAudio(true));
+video.addEventListener('waiting', pauseAudio);
+video.addEventListener('playing', playAudio);
+video.addEventListener('ended', pauseAudio);
+
+function togglePlay() {
+  if (!ed) return;
+  if (video.paused) video.play(); else video.pause();
+}
+$('v-play').addEventListener('click', togglePlay);
+video.addEventListener('click', togglePlay);
+video.addEventListener('dblclick', () => (document.fullscreenElement ? document.exitFullscreen() : video.requestFullscreen()));
+
+// Bildschirm-Takt: Positionsstrich, Zeit, Ende des Ausschnitts, Pegel, Nachsynchronisieren.
+let lastSync = 0;
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (currentView !== 'editor' || !ed) return;
+  if (!video.paused && $('v-limit').checked && video.currentTime >= ed.end) {
+    video.pause();
+    video.currentTime = ed.end;
+  }
+  if (!video.paused && now - lastSync > 500) { lastSync = now; syncAudio(false); }
+  const d = ed.clip.duration_secs || 1;
+  $('tl-pos').style.left = (video.currentTime / d) * 100 + '%';
+  $('v-time').textContent = `${fmtDur(video.currentTime)} / ${fmtDur(d)}`;
+  if (mixer) {
+    mixer.players.forEach((p, i) => {
+      const bar = document.getElementById('meter-' + i);
+      if (!bar) return;
+      let peak = 0;
+      if (!video.paused) {
+        p.analyser.getFloatTimeDomainData(p.buf);
+        for (const s of p.buf) peak = Math.max(peak, Math.abs(s));
+      }
+      // -60 dB … 0 dB auf 0 … 100 %
+      const db = peak > 0 ? 20 * Math.log10(peak) : -100;
+      bar.style.width = Math.max(0, Math.min(100, ((db + 60) / 60) * 100)) + '%';
+    });
+  }
+}
+requestAnimationFrame(frame);
 
 function renderTracks() {
   const t = $('ed-tracks');
-  t.innerHTML = '<tr><th></th><th>Spur</th><th>Lautstärke</th><th></th></tr>';
-  if (!ed.tracks.length) {
-    t.innerHTML += '<tr><td colspan="4" class="muted">Clip hat keinen Ton.</td></tr>';
-    return;
-  }
-  ed.tracks.forEach((tr) => {
+  t.innerHTML = '<tr><th>An</th><th>Spur</th><th>Pegel</th><th>Lautstärke</th><th></th></tr>';
+  if (!ed.tracks.length) return;
+  ed.tracks.forEach((tr, i) => {
     const row = document.createElement('tr');
     row.innerHTML = `
       <td><input type="checkbox" ${tr.on ? 'checked' : ''}></td>
       <td>${tr.index + 1}. ${esc(tr.name)}</td>
+      <td><div class="meter ${tr.on ? '' : 'off'}"><div id="meter-${i}"></div></div></td>
       <td><input type="range" min="0" max="200" step="5" value="${tr.vol}"></td>
       <td class="vol">${tr.vol} %</td>`;
-    row.querySelector('input[type=checkbox]').addEventListener('change', (e) => { tr.on = e.target.checked; });
+    row.querySelector('input[type=checkbox]').addEventListener('change', (e) => {
+      tr.on = e.target.checked;
+      row.querySelector('.meter').classList.toggle('off', !tr.on);
+      applyGains();
+    });
     row.querySelector('input[type=range]').addEventListener('input', (e) => {
       tr.vol = Number(e.target.value);
       row.querySelector('.vol').textContent = tr.vol + ' %';
+      applyGains();
+    });
+    row.querySelector('input[type=range]').addEventListener('dblclick', (e) => {
+      tr.vol = 100; e.target.value = 100;
+      row.querySelector('.vol').textContent = '100 %';
+      applyGains();
     });
     t.appendChild(row);
   });
 }
 
-function clampTrim() {
-  const d = ed.clip.duration_secs;
-  ed.start = Math.min(Math.max(0, ed.start), d);
-  ed.end = Math.min(Math.max(0, ed.end), d);
-  if (ed.end - ed.start < 0.5) ed.end = Math.min(d, ed.start + 0.5);
-}
+// ---- Zuschneiden
+const MIN_LEN = 0.5;
 
 function updateTrim() {
   if (!ed) return;
-  clampTrim();
   const d = ed.clip.duration_secs || 1;
+  ed.start = Math.min(Math.max(0, ed.start), Math.max(0, d - MIN_LEN));
+  ed.end = Math.min(Math.max(ed.start + MIN_LEN, ed.end), d);
   if (document.activeElement !== $('t-start')) $('t-start').value = ed.start.toFixed(1);
   if (document.activeElement !== $('t-end')) $('t-end').value = ed.end.toFixed(1);
   $('t-len').textContent = `${fmtDur(ed.end - ed.start)} von ${fmtDur(d)}`;
-  $('trim-sel').style.left = (ed.start / d) * 100 + '%';
-  $('trim-sel').style.width = ((ed.end - ed.start) / d) * 100 + '%';
-  $('trim-pos').style.left = (video.currentTime / d) * 100 + '%';
+  const l = (ed.start / d) * 100, r = (ed.end / d) * 100;
+  $('tl-sel').style.left = l + '%';
+  $('tl-sel').style.width = (r - l) + '%';
+  $('tl-h-start').style.left = l + '%';
+  $('tl-h-end').style.left = r + '%';
+  updateEstimate();
 }
 
-$('t-start').addEventListener('change', (e) => { ed.start = Number(e.target.value); updateTrim(); });
-$('t-end').addEventListener('change', (e) => { ed.end = Number(e.target.value); updateTrim(); });
-$('t-set-start').addEventListener('click', () => { ed.start = video.currentTime; if (ed.end <= ed.start) ed.end = ed.clip.duration_secs; updateTrim(); });
-$('t-set-end').addEventListener('click', () => { ed.end = video.currentTime; if (ed.end <= ed.start) ed.start = 0; updateTrim(); });
-$('t-reset').addEventListener('click', () => { ed.start = 0; ed.end = ed.clip.duration_secs; updateTrim(); });
-$('t-play').addEventListener('click', () => { video.currentTime = ed.start; playSelection = true; video.play(); });
-$('trim-bar').addEventListener('click', (e) => {
-  const r = e.currentTarget.getBoundingClientRect();
-  video.currentTime = ((e.clientX - r.left) / r.width) * ed.clip.duration_secs;
+// Was der Discord-Export bei dieser Länge ergibt (gleiche Regeln wie export.rs).
+function updateEstimate() {
+  const dur = ed.end - ed.start;
+  const max = Number($('x-size').value);
+  const hasAudio = ed.tracks.some((t) => t.on);
+  const vk = (max * 8 / 1000 / dur) * 0.93 - (hasAudio ? 96 : 0);
+  let text;
+  if (vk < 150) text = `⚠ ${fmtDur(dur)} passen nicht in ${max / 1e6} MB – Ausschnitt kürzen.`;
+  else {
+    const h = Math.min(vk >= 2500 ? 1080 : vk >= 1200 ? 720 : vk >= 600 ? 480 : 360, Math.max(ed.clip.height, 360));
+    text = `Ausschnitt ${fmtDur(dur)} → ca. ${h}p, ${Math.round(vk)} kbit/s.` + (h < 720 ? ' Kürzer = schärfer.' : '');
+  }
+  $('x-estimate').textContent = text;
+}
+$('x-size').addEventListener('change', () => ed && updateEstimate());
+
+function timeAt(clientX) {
+  const r = $('timeline').getBoundingClientRect();
+  return Math.min(1, Math.max(0, (clientX - r.left) / r.width)) * ed.clip.duration_secs;
+}
+
+// Ziehen auf der Zeitleiste: Griffe = Start/Ende, blauer Bereich = beide verschieben,
+// sonst Abspielposition.
+$('timeline').addEventListener('pointerdown', (e) => {
+  if (!ed || e.button !== 0) return;
+  e.preventDefault();
+  const el = e.currentTarget;
+  el.setPointerCapture(e.pointerId);
+  const target = e.target.id;
+  const t0 = timeAt(e.clientX), s0 = ed.start, e0 = ed.end;
+  const wasPlaying = !video.paused;
+  if (target === 'tl-h-start' || target === 'tl-h-end') { video.pause(); e.target.classList.add('drag'); }
+  const move = (m) => {
+    const t = timeAt(m.clientX);
+    if (target === 'tl-h-start') {
+      ed.start = Math.min(t, ed.end - MIN_LEN);
+      video.currentTime = ed.start;
+    } else if (target === 'tl-h-end') {
+      ed.end = Math.max(t, ed.start + MIN_LEN);
+      video.currentTime = ed.end;
+    } else if (target === 'tl-sel') {
+      const len = e0 - s0;
+      const s = Math.min(Math.max(0, s0 + (t - t0)), ed.clip.duration_secs - len);
+      ed.start = s; ed.end = s + len;
+      video.currentTime = ed.start;
+    } else {
+      video.currentTime = t;
+    }
+    updateTrim();
+  };
+  move(e);
+  const up = () => {
+    el.removeEventListener('pointermove', move);
+    el.removeEventListener('pointerup', up);
+    el.removeEventListener('pointercancel', up);
+    document.querySelectorAll('.tl-handle').forEach((h) => h.classList.remove('drag'));
+    if (target === 'tl-h-end') video.currentTime = Math.max(ed.start, ed.end - 2); // die letzten 2 s
+    if (wasPlaying && target !== 'tl-h-start' && target !== 'tl-h-end') video.play();
+  };
+  el.addEventListener('pointermove', move);
+  el.addEventListener('pointerup', up);
+  el.addEventListener('pointercancel', up);
 });
-video.addEventListener('timeupdate', () => {
-  if (playSelection && video.currentTime >= ed.end) { video.pause(); playSelection = false; }
+
+$('t-start').addEventListener('change', (e) => { ed.start = Number(e.target.value); updateTrim(); video.currentTime = ed.start; });
+$('t-end').addEventListener('change', (e) => { ed.end = Number(e.target.value); updateTrim(); });
+$('t-set-start').addEventListener('click', () => {
+  ed.start = video.currentTime;
+  if (ed.end - ed.start < MIN_LEN) ed.end = ed.clip.duration_secs;
   updateTrim();
 });
-video.addEventListener('pause', () => { playSelection = false; });
+$('t-set-end').addEventListener('click', () => {
+  ed.end = video.currentTime;
+  if (ed.end - ed.start < MIN_LEN) ed.start = 0;
+  updateTrim();
+});
+$('t-reset').addEventListener('click', () => { ed.start = 0; ed.end = ed.clip.duration_secs; updateTrim(); });
+
 window.addEventListener('keydown', (e) => {
-  if (currentView !== 'editor' || ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
+  if (currentView !== 'editor' || !ed) return;
+  const a = document.activeElement;
+  const typing = (a.tagName === 'INPUT' && ['text', 'number', 'search'].includes(a.type)) || ['SELECT', 'TEXTAREA'].includes(a.tagName);
+  if (typing || e.ctrlKey || e.altKey) return;
+  if (a.type === 'range' && e.key.startsWith('Arrow')) return; // Lautstärkeregler
+  // Fokus auf Knopf/Häkchen: Leertaste soll abspielen, nicht den Knopf auslösen.
+  if (a !== document.body) a.blur();
   if (e.key === 'i' || e.key === 'I') $('t-set-start').click();
   else if (e.key === 'o' || e.key === 'O') $('t-set-end').click();
-  else if (e.key === ' ') { e.preventDefault(); video.paused ? video.play() : video.pause(); }
+  else if (e.key === ' ') { e.preventDefault(); togglePlay(); }
+  else if (e.key === 'ArrowLeft') { e.preventDefault(); video.currentTime = Math.max(0, video.currentTime - 1); }
+  else if (e.key === 'ArrowRight') { e.preventDefault(); video.currentTime = Math.min(ed.clip.duration_secs, video.currentTime + 1); }
+  else if (e.key === ',') video.currentTime = Math.max(0, video.currentTime - 1 / 30);
+  else if (e.key === '.') video.currentTime = video.currentTime + 1 / 30;
 });
 
 $('ed-back').addEventListener('click', () => show('library'));
@@ -294,15 +514,19 @@ $('ed-rename').addEventListener('click', async () => {
   try {
     const p = await invoke('clip_rename', { path: ed.clip.path, newName: $('ed-name').value });
     video.pause();
+    const pos = video.currentTime;
     ed.clip.path = p;
     ed.clip.name = fileName(p).replace(/\.mp4$/i, '');
     video.src = convertFileSrc(p);
+    video.currentTime = pos;
+    setupMixer(ed.clip);
     loadLibrary();
   } catch (e) { showError(e); }
 });
 $('ed-delete').addEventListener('click', async () => {
   if (!confirm(`"${ed.clip.name}" in den Papierkorb verschieben?`)) return;
   video.pause();
+  teardownMixer();
   video.removeAttribute('src');
   video.load(); // Datei freigeben
   try {

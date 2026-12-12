@@ -202,6 +202,23 @@ fn thumb_worker(app: AppHandle, rx: std::sync::mpsc::Receiver<(PathBuf, f64)>) {
     }
 }
 
+/// JavaScript-Fehler der Oberfläche ins Log schreiben.
+#[tauri::command(async)]
+fn log_js(msg: String) {
+    tracing::warn!("JS: {msg}");
+}
+
+/// Alle Tonspuren eines Clips als Einzeldateien für die Live-Mischung im Editor.
+#[tauri::command(async)]
+fn preview_tracks(app: AppHandle, path: PathBuf, tracks: usize) -> R<Vec<PathBuf>> {
+    let dir = paths::preview_dir();
+    let _ = app.asset_protocol_scope().allow_directory(&dir, false);
+    library::extract_tracks(&ffmpeg_path()?, &dir, &path, tracks).map_err(|e| {
+        tracing::warn!("Vorschau-Spuren {}: {e:#}", path.display());
+        err(e)
+    })
+}
+
 /// Nur Dateien im Clip-Ordner dürfen umbenannt/gelöscht werden.
 fn check_in_library(path: &Path) -> R<()> {
     let dir = load_config()?.output_dir();
@@ -322,6 +339,10 @@ fn export_start(app: AppHandle, state: State<'_, UiState>, req: ExportRequest) -
                 let _ = app.emit("export-progress", serde_json::json!({ "id": id, "progress": p }));
             }
         });
+        match &res {
+            Ok(r) => tracing::info!("Export fertig: {} ({} Bytes)", r.path.display(), r.size_bytes),
+            Err(e) => tracing::warn!("Export fehlgeschlagen: {e:#}"),
+        }
         let done = match res {
             Ok(r) => ExportDone {
                 id,
@@ -416,7 +437,12 @@ fn pick_folder(app: AppHandle) -> Option<PathBuf> {
 fn init_logging() {
     let dir = paths::data_dir();
     let _ = std::fs::create_dir_all(&dir);
-    if let Ok(f) = std::fs::File::create(dir.join("clipfarmer-ui.log")) {
+    // Anhängen statt überschreiben (Fehler sollen den Neustart überleben); ab 1 MB neu.
+    let log = dir.join("clipfarmer-ui.log");
+    if std::fs::metadata(&log).is_ok_and(|m| m.len() > 1_000_000) {
+        let _ = std::fs::remove_file(&log);
+    }
+    if let Ok(f) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
         tracing_subscriber::fmt()
             .with_env_filter(tracing_subscriber::EnvFilter::new("info"))
             .with_ansi(false)
@@ -464,6 +490,8 @@ fn main() {
             clip_delete,
             reveal,
             open_path,
+            preview_tracks,
+            log_js,
             drag_file,
             copy_file,
             export_start,

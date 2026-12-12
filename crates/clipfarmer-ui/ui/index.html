@@ -50,25 +50,36 @@
   </div>
   <div id="ed-body">
     <div id="ed-left">
-      <video id="video" controls preload="metadata"></video>
+      <video id="video" preload="auto"></video>
+      <div class="row">
+        <button id="v-play" style="min-width:90px">▶ Play</button>
+        <span id="v-time" class="mono">0:00.0 / 0:00.0</span>
+        <label><input type="checkbox" id="v-limit" checked> Nur Ausschnitt abspielen</label>
+        <span class="spacer"></span>
+        <span class="muted small">Leertaste = Play/Pause · ←/→ = 1 s · I = Start · O = Ende</span>
+      </div>
       <fieldset>
-        <legend>Zuschneiden</legend>
+        <legend>Zuschneiden – die blauen Griffe an den Enden ziehen</legend>
+        <div id="timeline">
+          <div id="tl-sel"></div>
+          <div id="tl-h-start" class="tl-handle" title="Start ziehen"></div>
+          <div id="tl-h-end" class="tl-handle" title="Ende ziehen"></div>
+          <div id="tl-pos"></div>
+        </div>
         <div class="trim">
           <label>Start <input id="t-start" type="number" step="0.1" min="0"> s</label>
-          <button id="t-set-start">Start = Position</button>
+          <button id="t-set-start">Start hierher (I)</button>
           <label>Ende <input id="t-end" type="number" step="0.1" min="0"> s</label>
-          <button id="t-set-end">Ende = Position</button>
-          <button id="t-play">Ausschnitt abspielen</button>
-          <button id="t-reset">Zurücksetzen</button>
+          <button id="t-set-end">Ende hierher (O)</button>
+          <button id="t-reset">Ganzer Clip</button>
+          <span>Ausschnitt: <b id="t-len"></b></span>
         </div>
-        <div id="trim-bar"><div id="trim-sel"></div><div id="trim-pos"></div></div>
-        <div class="muted">Länge: <span id="t-len"></span> · Tasten: <b>I</b> = Start, <b>O</b> = Ende, Leertaste = Play/Pause</div>
       </fieldset>
     </div>
     <div id="ed-right">
       <fieldset>
-        <legend>Tonspuren für den Export</legend>
-        <div class="muted small">Die Vorschau spielt nur die erste Spur ab.</div>
+        <legend>Tonspuren (live mischen)</legend>
+        <div class="muted small" id="mix-info">So wie du es hörst, wird es auch exportiert.</div>
         <table id="ed-tracks"></table>
       </fieldset>
       <fieldset>
@@ -86,7 +97,7 @@
               <option value="500000000">500 MB (Nitro)</option>
             </select>
           </div>
-          <div class="muted small">Bitrate und Auflösung werden passend zur Länge gewählt.</div>
+          <div class="muted small" id="x-estimate"></div>
         </div>
         <div id="x-progress" class="hidden">
           <progress id="x-bar" max="1" value="0"></progress>

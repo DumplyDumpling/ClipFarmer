@@ -112,6 +112,11 @@ pub fn thumbs_dir() -> PathBuf {
     data_dir().join("thumbs")
 }
 
+/// Einzelne Tonspuren des gerade geöffneten Clips (Vorschau in der Oberfläche).
+pub fn preview_dir() -> PathBuf {
+    data_dir().join("preview")
+}
+
 /// canonicalize liefert unter Windows `\\?\C:\…`; das mögen manche Programme nicht.
 fn strip_verbatim(p: PathBuf) -> PathBuf {
     let s = p.to_string_lossy();

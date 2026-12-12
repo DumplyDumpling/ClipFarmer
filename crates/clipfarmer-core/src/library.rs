@@ -134,6 +134,43 @@ pub fn ensure_thumbnail(ffmpeg_exe: &Path, thumbs: &Path, clip: &Path, duration:
     Ok(out)
 }
 
+/// Legt jede Tonspur eines Clips als eigene .m4a ab (ohne Neukodierung, ~0,1 s),
+/// damit die Oberfläche alle Spuren gleichzeitig abspielen und live mischen kann –
+/// das Video-Element im WebView spielt sonst nur die erste Spur.
+/// Dateien anderer Clips im Ordner werden dabei entfernt.
+pub fn extract_tracks(ffmpeg_exe: &Path, dir: &Path, clip: &Path, tracks: usize) -> Result<Vec<PathBuf>> {
+    let base = thumbnail_path(dir, clip).context("Clip nicht lesbar")?;
+    let prefix = base.file_stem().context("Name")?.to_string_lossy().into_owned();
+    std::fs::create_dir_all(dir)?;
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            if !e.file_name().to_string_lossy().starts_with(&prefix) {
+                let _ = std::fs::remove_file(e.path()); // in Benutzung → bleibt bis zum nächsten Mal
+            }
+        }
+    }
+    let outs: Vec<PathBuf> = (0..tracks).map(|i| dir.join(format!("{prefix}_a{i}.m4a"))).collect();
+    if outs.iter().all(|p| p.is_file()) {
+        return Ok(outs);
+    }
+    let mut cmd = ffmpeg::command(ffmpeg_exe, Priority::BelowNormal);
+    cmd.args(["-loglevel", "error", "-y", "-i"]);
+    cmd.arg(clip);
+    let parts: Vec<PathBuf> = outs.iter().map(|p| p.with_extension("part.m4a")).collect();
+    for (i, p) in parts.iter().enumerate() {
+        cmd.args(["-map", &format!("0:a:{i}"), "-c", "copy", "-f", "mp4"]);
+        cmd.arg(p);
+    }
+    let r = ffmpeg::run(cmd, std::time::Duration::from_secs(60))?;
+    if !r.success {
+        anyhow::bail!("FFmpeg: {}", ffmpeg::tail(&r.stderr, 3));
+    }
+    for (p, o) in parts.iter().zip(&outs) {
+        std::fs::rename(p, o)?;
+    }
+    Ok(outs)
+}
+
 /// Löscht Vorschaubilder, zu denen es keinen Clip mehr gibt (Größe/Zeit stimmen nicht).
 pub fn prune_thumbnails(thumbs: &Path, clips: &[PathBuf]) {
     let keep: Vec<PathBuf> = clips.iter().filter_map(|c| thumbnail_path(thumbs, c)).collect();
