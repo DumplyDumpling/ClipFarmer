@@ -103,7 +103,9 @@ struct ClipEntry {
 #[derive(Serialize)]
 struct Library {
     dir: PathBuf,
+    saved_dir: PathBuf,
     clips: Vec<ClipEntry>,
+    ui: clipfarmer_core::config::UiConfig,
 }
 
 #[tauri::command(async)]
@@ -114,6 +116,7 @@ fn library_list(app: AppHandle, state: State<'_, UiState>) -> R<Library> {
     let _ = std::fs::create_dir_all(&thumbs);
     let scope = app.asset_protocol_scope();
     let _ = scope.allow_directory(&dir, false);
+    let _ = scope.allow_directory(library::saved_dir(&dir), false);
     let _ = scope.allow_directory(&thumbs, false);
 
     let ffmpeg = ffmpeg_path()?;
@@ -156,8 +159,8 @@ fn library_list(app: AppHandle, state: State<'_, UiState>) -> R<Library> {
     }
     let clips: Vec<ClipEntry> = {
         let mut c = state.cache.lock().unwrap();
-        // Einträge zu gelöschten Dateien desselben Ordners entfernen.
-        c.entries.retain(|p, _| p.parent() != Some(dir.as_path()) || files.contains(p));
+        // Einträge zu gelöschten Dateien dieser Bibliothek entfernen.
+        c.entries.retain(|p, _| !library::in_library(&dir, p) || files.contains(p));
         if let Ok(json) = serde_json::to_vec(&*c) {
             let _ = std::fs::write(cache_file(), json);
         }
@@ -182,7 +185,7 @@ fn library_list(app: AppHandle, state: State<'_, UiState>) -> R<Library> {
             }
         }
     }
-    Ok(Library { dir, clips })
+    Ok(Library { saved_dir: library::saved_dir(&dir), dir, clips, ui: cfg.ui })
 }
 
 fn thumb_worker(app: AppHandle, rx: std::sync::mpsc::Receiver<(PathBuf, f64)>) {
@@ -219,10 +222,11 @@ fn preview_tracks(app: AppHandle, path: PathBuf, tracks: usize) -> R<Vec<PathBuf
     })
 }
 
-/// Nur Dateien im Clip-Ordner dürfen umbenannt/gelöscht werden.
+/// Nur Dateien im Clip-Ordner (oder dessen "Saved") dürfen umbenannt, verschoben
+/// oder gelöscht werden.
 fn check_in_library(path: &Path) -> R<()> {
     let dir = load_config()?.output_dir();
-    if path.parent() != Some(dir.as_path()) || !path.is_file() {
+    if !library::in_library(&dir, path) || !path.is_file() {
         return Err(format!("{} liegt nicht im Clip-Ordner", path.display()));
     }
     Ok(())
@@ -248,10 +252,41 @@ fn clip_rename(path: PathBuf, new_name: String) -> R<PathBuf> {
     Ok(target)
 }
 
+/// Mehrere Clips auf einmal in den Papierkorb (ein Vorgang, im Explorer rückgängig machbar).
 #[tauri::command(async)]
-fn clip_delete(path: PathBuf) -> R<()> {
-    check_in_library(&path)?;
-    winshell::recycle(&path).map_err(err)
+fn clips_delete(paths: Vec<PathBuf>) -> R<usize> {
+    for p in &paths {
+        check_in_library(p)?;
+    }
+    if paths.is_empty() {
+        return Ok(0);
+    }
+    winshell::recycle(&paths).map_err(err)?;
+    tracing::info!("{} Clip(s) in den Papierkorb verschoben", paths.len());
+    Ok(paths.len())
+}
+
+/// Clips nach "Saved" verschieben (`saved = true`) oder zurück in den Clip-Ordner.
+/// Gibt die neuen Pfade in derselben Reihenfolge zurück.
+#[tauri::command(async)]
+fn clips_set_saved(state: State<'_, UiState>, paths: Vec<PathBuf>, saved: bool) -> R<Vec<PathBuf>> {
+    let dir = load_config()?.output_dir();
+    let to = if saved { library::saved_dir(&dir) } else { dir };
+    let mut out = Vec::with_capacity(paths.len());
+    for p in &paths {
+        check_in_library(p)?;
+        let np = library::move_clip(p, &to).map_err(err)?;
+        // Cache mitnehmen, damit nicht neu eingelesen werden muss.
+        let mut c = state.cache.lock().unwrap();
+        if let Some(mut e) = c.entries.remove(p) {
+            e.info.path = np.clone();
+            e.info.name = np.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            e.info.saved = library::is_saved(&np);
+            c.entries.insert(np.clone(), e);
+        }
+        out.push(np);
+    }
+    Ok(out)
 }
 
 #[tauri::command(async)]
@@ -289,6 +324,9 @@ struct ExportRequest {
     end: f64,
     mode: Mode,
     mix: Vec<TrackMix>,
+    /// Ergebnis in "Saved" statt in den Clip-Ordner.
+    #[serde(default)]
+    to_saved: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -316,8 +354,11 @@ fn export_start(app: AppHandle, state: State<'_, UiState>, req: ExportRequest) -
         Mode::TargetSize { .. } => "discord",
         _ => "schnitt",
     };
+    let out_root = load_config()?.output_dir();
+    let out_dir = if req.to_saved { library::saved_dir(&out_root) } else { out_root };
+    std::fs::create_dir_all(&out_dir).map_err(err)?;
     let job = ExportJob {
-        output: export::output_name(&req.input, suffix),
+        output: export::output_name(&out_dir, &req.input, suffix),
         input: req.input,
         start: req.start.max(0.0),
         end: req.end.min(info.duration_secs),
@@ -386,6 +427,8 @@ struct SettingsData {
     outputs: Vec<String>,
     inputs: Vec<String>,
     audio_apps: Vec<String>,
+    /// (Wert, Anzeigename) der Designs.
+    designs: Vec<(&'static str, &'static str)>,
 }
 
 #[tauri::command(async)]
@@ -398,6 +441,7 @@ fn settings_get() -> R<SettingsData> {
         outputs: audio::list_devices(false),
         inputs: audio::list_devices(true),
         audio_apps: procaudio::session_apps(),
+        designs: clipfarmer_core::config::DESIGNS.to_vec(),
     })
 }
 
@@ -487,7 +531,8 @@ fn main() {
             start_clipper,
             library_list,
             clip_rename,
-            clip_delete,
+            clips_delete,
+            clips_set_saved,
             reveal,
             open_path,
             preview_tracks,

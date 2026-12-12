@@ -429,11 +429,19 @@ impl App {
         }
         match Config::load_or_create(&self.config_path) {
             Ok(cfg) => {
-                tracing::info!("Konfiguration neu geladen");
-                self.stop_engine();
+                let restart = cfg.recording_differs(&self.cfg) || self.engine.is_none();
+                tracing::info!(
+                    "Konfiguration neu geladen{}",
+                    if restart { "" } else { " (Aufnahme läuft weiter, Buffer bleibt)" }
+                );
+                if restart {
+                    self.stop_engine();
+                }
                 self.cfg = cfg;
                 self.register_hotkey();
-                self.start_engine();
+                if restart {
+                    self.start_engine();
+                }
                 Ok(())
             }
             Err(e) => {

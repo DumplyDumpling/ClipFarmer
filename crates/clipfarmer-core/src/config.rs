@@ -23,6 +23,35 @@ pub struct Config {
     pub video: VideoConfig,
     pub clip: ClipConfig,
     pub audio: AudioConfig,
+    pub ui: UiConfig,
+}
+
+/// Einstellungen nur für die Übersicht (die Aufnahme ignoriert sie).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct UiConfig {
+    /// Aussehen der Übersicht. Bisher nur "original".
+    pub design: String,
+    /// Exporte (Zuschneiden, Discord) direkt in den Unterordner "Saved" legen.
+    pub exports_to_saved: bool,
+}
+
+/// Verfügbare Designs der Übersicht (Wert, Anzeigename).
+pub const DESIGNS: &[(&str, &str)] = &[("original", "Original")];
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self { design: "original".into(), exports_to_saved: true }
+    }
+}
+
+impl Config {
+    /// Unterscheiden sich die Teile, die die laufende Aufnahme betreffen? (Sonst
+    /// reicht beim Neuladen, Hotkey/Meldungen zu übernehmen, ohne den Buffer zu leeren.)
+    pub fn recording_differs(&self, other: &Config) -> bool {
+        let g = |c: &Config| (c.general.ffmpeg_path.clone(), c.general.temp_dir.clone(), c.general.ffmpeg_priority);
+        self.video != other.video || self.clip != other.clip || self.audio != other.audio || g(self) != g(other)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -325,6 +354,10 @@ impl Config {
         }
         if tracks.iter().filter(|t| t.source == TrackSource::Rest).count() > 1 {
             bail!("Höchstens eine Tonspur mit source = \"rest\"");
+        }
+        if !DESIGNS.iter().any(|(d, _)| *d == self.ui.design) {
+            let list: Vec<&str> = DESIGNS.iter().map(|(d, _)| *d).collect();
+            bail!("ui.design \"{}\" gibt es nicht (möglich: {})", self.ui.design, list.join(", "));
         }
         Ok(())
     }

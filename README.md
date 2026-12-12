@@ -120,6 +120,15 @@ direkt. Das Aussehen ist absichtlich schlicht: Erst kommt die Funktion, das Desi
   Tonspuren. Darüber gibt es Suche und Sortierung.
 - Neue Clips erscheinen von selbst.
 - Das Symbol **⠿** auf jeder Kachel lässt sich direkt in Discord oder den Explorer ziehen.
+- **Bereiche:** „Alle Clips“, „Nicht gespeichert“, „★ Saved“. Dazu Filter nach Spiel,
+  Zeitraum (heute, 7/30 Tage, älter als 7/30 Tage), Art (Originale / Bearbeitete) und Suche.
+- **Auswählen:** Häkchen auf der Kachel, Strg+Klick oder Umschalt+Klick (Bereich).
+  Strg+A = alle auswählen, Esc = Auswahl aufheben, Entf = löschen.
+- **Saved (behalten):** ☆ auf der Kachel oder „★ Behalten“ verschiebt einen Clip in den
+  Unterordner `Saved` des Clip-Ordners. **„Alle auswählen“ lässt Saved-Clips aus**, nur in
+  der Ansicht „★ Saved“ selbst werden sie mit ausgewählt. Wer Saved-Clips doch löscht,
+  bekommt eine zusätzliche Warnung.
+- **Löschen** verschiebt in den Papierkorb, mehrere Clips in einem Schritt.
 
 **Editor** (Klick auf eine Kachel):
 - **Zuschneiden:** die blauen Griffe an den Enden der Zeitleiste ziehen. Den blauen Bereich
@@ -132,7 +141,11 @@ direkt. Das Aussehen ist absichtlich schlicht: Erst kommt die Funktion, das Desi
 - Neben „Für Discord exportieren“ steht vorab, welche Auflösung bei dieser Länge herauskommt.
 - Umbenennen, Löschen (in den Papierkorb), Im Ordner zeigen.
 
-**Export** (das Ergebnis liegt neben dem Original):
+**Export:**
+
+Exporte landen standardmäßig gleich in `Saved`. Das lässt sich per Häkchen im Editor oder
+in den Einstellungen unter *Darstellung* ändern. Eine vorhandene Endung wird ersetzt: aus
+`clip_x_schnitt` wird `clip_x_discord`, nicht `clip_x_schnitt_discord`.
 
 | Knopf | Datei | Was passiert |
 |---|---|---|
@@ -198,6 +211,11 @@ als Meldung angezeigt, die laufende Aufnahme bleibt dann bestehen.
 | `audio.bitrate_kbps` | `160` | AAC pro Spur |
 | `audio.offset_ms` | `0` | Ton verschieben (+ = später), für feste Latenzen |
 | `[[audio.tracks]]` | siehe unten | Liste der Tonspuren in Clip-Reihenfolge |
+| `ui.design` | `"original"` | Aussehen der Übersicht (Designmodus; weitere folgen) |
+| `ui.exports_to_saved` | `true` | Exporte direkt in den Unterordner `Saved` legen |
+
+Ändern sich nur Hotkey, Meldungen oder `ui.*`, läuft die Aufnahme beim Neuladen weiter und
+der Buffer bleibt erhalten. Bei allen anderen Änderungen startet sie neu.
 
 **Tonspuren.** Jede `[[audio.tracks]]` hat `name`, `source` und je nach Quelle `apps` oder `device`:
 

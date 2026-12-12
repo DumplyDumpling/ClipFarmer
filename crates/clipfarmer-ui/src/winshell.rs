@@ -52,10 +52,15 @@ pub fn copy_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// In den Papierkorb verschieben (rückgängig machbar).
-pub fn recycle(path: &Path) -> Result<()> {
-    let mut from: Vec<u16> = path.as_os_str().encode_wide_vec();
-    from.extend([0, 0]); // doppelt nullterminierte Liste
+/// Dateien in einem Vorgang in den Papierkorb verschieben (rückgängig machbar).
+pub fn recycle(paths: &[std::path::PathBuf]) -> Result<()> {
+    // Doppelt nullterminierte Liste: "a\0b\0\0".
+    let mut from: Vec<u16> = Vec::new();
+    for p in paths {
+        from.extend(p.as_os_str().encode_wide_vec());
+        from.push(0);
+    }
+    from.push(0);
     let mut op = SHFILEOPSTRUCTW {
         wFunc: FO_DELETE,
         pFrom: PCWSTR(from.as_ptr()),

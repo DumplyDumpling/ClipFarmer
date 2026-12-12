@@ -95,3 +95,11 @@
 # [[audio.tracks]]
 # name = "Spiel & Rest"
 # source = "rest"
+
+[ui]
+# Nur für die Übersicht (clipfarmer-ui.exe), die Aufnahme ignoriert diesen Abschnitt.
+# Aussehen der Übersicht. Bisher gibt es nur "original".
+# design = "original"
+# Exporte (Zuschneiden, Discord) direkt in den Unterordner "Saved" des Clip-Ordners
+# legen. Clips in "Saved" werden von "Alle auswählen" nicht erfasst.
+# exports_to_saved = true

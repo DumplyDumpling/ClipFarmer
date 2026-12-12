@@ -28,6 +28,52 @@ pub struct ClipInfo {
     pub game: Option<String>,
     /// Tonspuren in Dateireihenfolge (Spurnamen).
     pub audio_tracks: Vec<String>,
+    /// Liegt im Unterordner "Saved" (geschützt vor "Alle auswählen → Löschen").
+    #[serde(default)]
+    pub saved: bool,
+}
+
+/// Unterordner des Clip-Ordners für behaltene Clips.
+pub const SAVED_DIR: &str = "Saved";
+
+pub fn saved_dir(output_dir: &Path) -> PathBuf {
+    output_dir.join(SAVED_DIR)
+}
+
+pub fn is_saved(path: &Path) -> bool {
+    path.parent()
+        .and_then(Path::file_name)
+        .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(SAVED_DIR))
+}
+
+/// Liegt `path` direkt im Clip-Ordner oder in dessen "Saved"?
+pub fn in_library(output_dir: &Path, path: &Path) -> bool {
+    let parent = path.parent();
+    parent == Some(output_dir) || parent == Some(saved_dir(output_dir).as_path())
+}
+
+/// Freier Dateiname "<stem>.mp4" in `dir`, bei Bedarf "<stem>_2.mp4" usw.
+pub fn unique_path(dir: &Path, stem: &str) -> PathBuf {
+    let mut p = dir.join(format!("{stem}.mp4"));
+    let mut n = 2;
+    while p.exists() {
+        p = dir.join(format!("{stem}_{n}.mp4"));
+        n += 1;
+    }
+    p
+}
+
+/// Verschiebt einen Clip in den Ordner `to` (gleiches Laufwerk → sofort). Liegt er
+/// schon dort, passiert nichts. Gibt den neuen Pfad zurück.
+pub fn move_clip(path: &Path, to: &Path) -> Result<PathBuf> {
+    if path.parent() == Some(to) {
+        return Ok(path.to_path_buf());
+    }
+    std::fs::create_dir_all(to).with_context(|| format!("{} anlegen", to.display()))?;
+    let stem = path.file_stem().context("Dateiname")?.to_string_lossy();
+    let target = unique_path(to, &stem);
+    std::fs::rename(path, &target).with_context(|| format!("{} verschieben (wird die Datei gerade benutzt?)", path.display()))?;
+    Ok(target)
 }
 
 /// Datei-Eckdaten zum Erkennen geänderter Dateien (Cache-Schlüssel).
@@ -37,12 +83,14 @@ pub fn file_stamp(path: &Path) -> Option<(u64, i64)> {
     Some((m.len(), t))
 }
 
-/// Alle fertigen Clips (*.mp4) im Ordner, neueste zuerst. Unterordner werden nicht
-/// durchsucht; halb geschriebene Dateien heißen *.mp4.part und fallen heraus.
+/// Alle fertigen Clips (*.mp4) im Ordner und in seinem "Saved", neueste zuerst.
+/// Andere Unterordner werden nicht durchsucht; halb geschriebene Dateien heißen
+/// *.mp4.part und fallen heraus.
 pub fn scan(dir: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut v: Vec<(i64, PathBuf)> = rd
-        .flatten()
+    let mut v: Vec<(i64, PathBuf)> = [dir.to_path_buf(), saved_dir(dir)]
+        .iter()
+        .filter_map(|d| std::fs::read_dir(d).ok())
+        .flat_map(|rd| rd.flatten())
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4")))
         .filter_map(|p| file_stamp(&p).map(|(_, t)| (t, p)))
@@ -73,6 +121,7 @@ pub fn probe(ffprobe: &Path, path: &Path) -> Result<ClipInfo> {
         fps: 0.0,
         game,
         audio_tracks: Vec::new(),
+        saved: is_saved(path),
     };
     let Some(streams) = json["streams"].as_array() else { bail!("keine Streams") };
     for s in streams {
@@ -179,5 +228,34 @@ pub fn prune_thumbnails(thumbs: &Path, clips: &[PathBuf]) {
         if !keep.contains(&e.path()) {
             let _ = std::fs::remove_file(e.path());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_folder_and_moves() {
+        let root = std::env::temp_dir().join(format!("cf_lib_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let a = root.join("clip_a.mp4");
+        std::fs::write(&a, b"x").unwrap();
+        std::fs::create_dir_all(saved_dir(&root)).unwrap();
+        std::fs::write(saved_dir(&root).join("clip_a.mp4"), b"y").unwrap();
+
+        assert!(in_library(&root, &a));
+        assert!(!in_library(&root, &root.join("sub").join("x.mp4")));
+        assert!(!is_saved(&a));
+        assert_eq!(scan(&root).len(), 2);
+
+        // Namenskonflikt in Saved → _2
+        let moved = move_clip(&a, &saved_dir(&root)).unwrap();
+        assert_eq!(moved, saved_dir(&root).join("clip_a_2.mp4"));
+        assert!(is_saved(&moved) && in_library(&root, &moved));
+        let back = move_clip(&moved, &root).unwrap();
+        assert_eq!(back, root.join("clip_a_2.mp4"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

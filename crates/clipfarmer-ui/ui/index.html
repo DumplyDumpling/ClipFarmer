@@ -17,23 +17,49 @@
 <!-- ============ Bibliothek ============ -->
 <div id="view-library" class="view">
   <div id="games">
+    <div class="pane-title">Bereich</div>
+    <ul id="cat-list"></ul>
     <div class="pane-title">Spiele</div>
     <ul id="game-list"></ul>
   </div>
   <div id="library-main">
     <div class="row">
       <input id="search" type="search" placeholder="Suchen …">
+      <select id="f-time" title="Zeitraum">
+        <option value="">Jeder Zeitraum</option>
+        <option value="today">Heute</option>
+        <option value="7">Letzte 7 Tage</option>
+        <option value="30">Letzte 30 Tage</option>
+        <option value="older7">Älter als 7 Tage</option>
+        <option value="older30">Älter als 30 Tage</option>
+      </select>
+      <select id="f-kind" title="Art">
+        <option value="">Originale und Bearbeitete</option>
+        <option value="orig">Nur Originale</option>
+        <option value="edit">Nur Bearbeitete (Schnitt/Discord)</option>
+      </select>
       <select id="sort">
         <option value="new">Neueste zuerst</option>
         <option value="old">Älteste zuerst</option>
         <option value="size">Größte zuerst</option>
+        <option value="long">Längste zuerst</option>
         <option value="name">Name</option>
       </select>
       <button id="btn-refresh">Aktualisieren</button>
       <button id="btn-open-dir">Ordner öffnen</button>
-      <span id="lib-info" class="muted"></span>
     </div>
+    <div class="row" id="selbar">
+      <button id="sel-all" title="Strg+A">Alle auswählen</button>
+      <button id="sel-none" title="Esc">Auswahl aufheben</button>
+      <span id="sel-info" class="muted">Nichts ausgewählt</span>
+      <span class="spacer"></span>
+      <button id="sel-save" title="In den Ordner „Saved“ verschieben – dort vor „Alle auswählen“ geschützt">★ Behalten (Saved)</button>
+      <button id="sel-unsave">Aus Saved nehmen</button>
+      <button id="sel-delete" title="Entf">Löschen</button>
+    </div>
+    <div class="muted small">Klick = öffnen · Häkchen, Strg+Klick oder Umschalt+Klick = auswählen · „Alle auswählen“ lässt Clips in <b>Saved</b> aus</div>
     <div id="grid"></div>
+    <div id="lib-info" class="muted small"></div>
   </div>
 </div>
 
@@ -43,6 +69,7 @@
     <button id="ed-back">&larr; Zurück</button>
     <input id="ed-name" type="text" size="40">
     <button id="ed-rename">Umbenennen</button>
+    <button id="ed-save">★ Behalten (Saved)</button>
     <button id="ed-reveal">Im Ordner zeigen</button>
     <button id="ed-delete">Löschen</button>
     <span class="handle" id="ed-drag" title="Mit gedrückter Maustaste z. B. nach Discord ziehen">⠿ Original ziehen</span>
@@ -98,6 +125,7 @@
             </select>
           </div>
           <div class="muted small" id="x-estimate"></div>
+          <label><input type="checkbox" id="x-to-saved"> Ergebnis in „Saved“ ablegen (behalten)</label>
         </div>
         <div id="x-progress" class="hidden">
           <progress id="x-bar" max="1" value="0"></progress>

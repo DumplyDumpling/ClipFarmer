@@ -247,17 +247,33 @@ fn encode(
     Ok(ExportResult { path: job.output.clone(), size_bytes: 0, encoder: enc.into(), height, video_kbps })
 }
 
-/// Freier Dateiname neben der Quelle: "<name>_<suffix>.mp4", bei Bedarf "_2" usw.
-pub fn output_name(input: &Path, suffix: &str) -> PathBuf {
-    let dir = input.parent().unwrap_or(Path::new("."));
+/// Endungen, die ClipFarmer an Exporte hängt.
+pub const EXPORT_SUFFIXES: &[&str] = &["schnitt", "discord"];
+
+/// Freier Dateiname in `dir`: "<name>_<suffix>.mp4", bei Bedarf "_2" usw. Eine
+/// vorhandene Export-Endung der Quelle wird ersetzt (kein "_schnitt_discord").
+pub fn output_name(dir: &Path, input: &Path, suffix: &str) -> PathBuf {
     let stem = input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut p = dir.join(format!("{stem}_{suffix}.mp4"));
-    let mut n = 2;
-    while p.exists() {
-        p = dir.join(format!("{stem}_{suffix}_{n}.mp4"));
-        n += 1;
+    crate::library::unique_path(dir, &format!("{}_{suffix}", base_name(&stem)))
+}
+
+/// "clip_x_discord_2" → "clip_x".
+fn base_name(stem: &str) -> &str {
+    let mut s = stem;
+    // optionale Nummer "_2" …
+    if let Some((head, n)) = s.rsplit_once('_')
+        && !n.is_empty()
+        && n.chars().all(|c| c.is_ascii_digit())
+        && EXPORT_SUFFIXES.iter().any(|x| head.ends_with(&format!("_{x}")))
+    {
+        s = head;
     }
-    p
+    for x in EXPORT_SUFFIXES {
+        if let Some(head) = s.strip_suffix(&format!("_{x}")) {
+            return head;
+        }
+    }
+    s
 }
 
 #[cfg(test)]
@@ -270,6 +286,14 @@ mod tests {
         assert_eq!(height_for(5000, 1080), 1080);
         assert_eq!(height_for(5000, 720), 720);
         assert_eq!(height_for(100, 1080), 360);
+    }
+
+    #[test]
+    fn export_names_replace_suffix() {
+        assert_eq!(base_name("clip_2026-12-12_22-47-19"), "clip_2026-12-12_22-47-19");
+        assert_eq!(base_name("clip_x_schnitt"), "clip_x");
+        assert_eq!(base_name("clip_x_discord_3"), "clip_x");
+        assert_eq!(base_name("mein_clip_2"), "mein_clip_2");
     }
 
     #[test]

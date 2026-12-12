@@ -108,9 +108,19 @@ $('btn-clipper').addEventListener('click', async () => {
 });
 
 // ------------------------------------------------------------------ Bibliothek
-let lib = { dir: '', clips: [] };
-let gameFilter = null; // null = alle, '' = ohne Spiel
+let lib = { dir: '', saved_dir: '', clips: [], ui: { design: 'original', exports_to_saved: true } };
+let category = 'all';    // all | new | saved
+let gameFilter = null;   // null = alle, '' = ohne Spiel
 const NO_GAME = 'Ohne Spiel';
+const selected = new Set(); // Pfade
+let anchorPath = null;      // für Umschalt+Klick
+
+// Exporte erkennt man an der Endung, die ClipFarmer anhängt.
+const isEdited = (c) => /_(schnitt|discord)(_\d+)?$/i.test(c.name);
+
+function applyDesign(name) {
+  document.documentElement.dataset.design = name || 'original';
+}
 
 async function loadLibrary() {
   try {
@@ -119,71 +129,218 @@ async function loadLibrary() {
     $('lib-info').textContent = 'Fehler: ' + e;
     return;
   }
-  renderGames();
+  applyDesign(lib.ui.design);
+  // Auswahl auf noch vorhandene Clips beschränken.
+  const present = new Set(lib.clips.map((c) => c.path));
+  for (const p of [...selected]) if (!present.has(p)) selected.delete(p);
+  renderSide();
   renderGrid();
 }
 
-function renderGames() {
+function inCategory(c) {
+  return category === 'all' || (category === 'saved' ? c.saved : !c.saved);
+}
+
+function renderSide() {
+  const cats = $('cat-list');
+  cats.innerHTML = '';
+  const n = { all: lib.clips.length, new: lib.clips.filter((c) => !c.saved).length, saved: lib.clips.filter((c) => c.saved).length };
+  for (const [key, label] of [['all', 'Alle Clips'], ['new', 'Nicht gespeichert'], ['saved', '★ Saved']]) {
+    const li = document.createElement('li');
+    li.textContent = `${label} (${n[key]})`;
+    li.classList.toggle('sel', category === key);
+    li.addEventListener('click', () => { category = key; renderSide(); renderGrid(); });
+    cats.appendChild(li);
+  }
+  // Spiele mit Anzahl innerhalb des Bereichs
   const counts = new Map();
-  for (const c of lib.clips) {
+  for (const c of lib.clips.filter(inCategory)) {
     const g = c.game || '';
     counts.set(g, (counts.get(g) || 0) + 1);
   }
   const ul = $('game-list');
   ul.innerHTML = '';
-  const add = (label, value, n) => {
+  const add = (label, value, num) => {
     const li = document.createElement('li');
-    li.textContent = `${label} (${n})`;
+    li.textContent = `${label} (${num})`;
     li.classList.toggle('sel', gameFilter === value);
-    li.addEventListener('click', () => { gameFilter = value; renderGames(); renderGrid(); });
+    li.addEventListener('click', () => { gameFilter = value; renderSide(); renderGrid(); });
     ul.appendChild(li);
   };
-  add('Alle Clips', null, lib.clips.length);
+  add('Alle Spiele', null, [...counts.values()].reduce((a, b) => a + b, 0));
   [...counts.keys()].filter((g) => g).sort((a, b) => a.localeCompare(b)).forEach((g) => add(g, g, counts.get(g)));
   if (counts.get('')) add(NO_GAME, '', counts.get(''));
 }
 
 function visibleClips() {
   const q = $('search').value.trim().toLowerCase();
-  let v = lib.clips.filter((c) => gameFilter === null || (c.game || '') === gameFilter);
-  if (q) v = v.filter((c) => c.name.toLowerCase().includes(q) || (c.game || '').toLowerCase().includes(q));
-  const sort = $('sort').value;
+  const now = Date.now() / 1000;
+  const startOfToday = new Date().setHours(0, 0, 0, 0) / 1000;
+  const time = $('f-time').value;
+  const kind = $('f-kind').value;
+  const days = (d) => now - d * 86400;
+  let v = lib.clips.filter((c) => inCategory(c)
+    && (gameFilter === null || (c.game || '') === gameFilter)
+    && (!q || c.name.toLowerCase().includes(q) || (c.game || '').toLowerCase().includes(q))
+    && (!kind || (kind === 'edit') === isEdited(c))
+    && (time === '' || (time === 'today' && c.modified >= startOfToday)
+      || (time === '7' && c.modified >= days(7)) || (time === '30' && c.modified >= days(30))
+      || (time === 'older7' && c.modified < days(7)) || (time === 'older30' && c.modified < days(30))));
   const by = {
     new: (a, b) => b.modified - a.modified,
     old: (a, b) => a.modified - b.modified,
     size: (a, b) => b.size_bytes - a.size_bytes,
+    long: (a, b) => b.duration_secs - a.duration_secs,
     name: (a, b) => a.name.localeCompare(b.name),
-  }[sort];
+  }[$('sort').value];
   return v.sort(by);
 }
+
+let shown = []; // aktuell angezeigte Clips in Reihenfolge (für Umschalt+Klick)
 
 function renderGrid() {
   const grid = $('grid');
   grid.innerHTML = '';
-  const clips = visibleClips();
+  shown = visibleClips();
   const total = lib.clips.reduce((s, c) => s + c.size_bytes, 0);
-  $('lib-info').textContent = `${lib.clips.length} Clips · ${fmtSize(total)} · ${lib.dir}`;
-  if (!clips.length) {
-    grid.innerHTML = '<div class="muted">Keine Clips. Im Spiel den Hotkey drücken – der Clip erscheint hier automatisch.</div>';
-    return;
+  const shownSize = shown.reduce((s, c) => s + c.size_bytes, 0);
+  $('lib-info').textContent = `Angezeigt: ${shown.length} Clips (${fmtSize(shownSize)}) · Gesamt: ${lib.clips.length} Clips, ${fmtSize(total)} · ${lib.dir}`;
+  if (!shown.length) {
+    grid.innerHTML = lib.clips.length
+      ? '<div class="muted">Keine Clips für diese Filter.</div>'
+      : '<div class="muted">Keine Clips. Im Spiel den Hotkey drücken – der Clip erscheint hier automatisch.</div>';
   }
-  for (const c of clips) {
+  for (const c of shown) {
     const card = document.createElement('div');
-    card.className = 'card';
+    card.className = 'card' + (selected.has(c.path) ? ' selected' : '');
     card.dataset.path = c.path;
     card.innerHTML = `
+      <input type="checkbox" class="sel-box" title="Auswählen" ${selected.has(c.path) ? 'checked' : ''}>
+      ${c.saved ? '<span class="badge" title="In Saved – von „Alle auswählen“ ausgenommen">★ Saved</span>' : ''}
+      ${isEdited(c) ? '<span class="badge edit">bearbeitet</span>' : ''}
       <img class="thumb" ${c.thumb ? `src="${convertFileSrc(c.thumb)}"` : ''} alt="">
       <div class="meta">
         <span class="handle" title="Ziehen, z. B. nach Discord">⠿</span>
+        <button class="star" title="${c.saved ? 'Aus Saved nehmen' : 'Behalten: nach Saved verschieben'}">${c.saved ? '★' : '☆'}</button>
         <div class="title" title="${esc(c.name)}">${esc(c.name)}</div>
         <div>${esc(c.game || NO_GAME)}</div>
         <div class="muted">${fmtDate(c.modified)} · ${fmtDur(c.duration_secs)} · ${fmtSize(c.size_bytes)} · ${c.audio_tracks.length} Tonspuren</div>
       </div>`;
-    card.addEventListener('click', () => openEditor(c));
+    card.querySelector('.sel-box').addEventListener('click', (e) => {
+      e.stopPropagation();
+      clickSelect(c, e.shiftKey ? 'range' : 'toggle');
+    });
+    card.querySelector('.star').addEventListener('click', (e) => {
+      e.stopPropagation();
+      setSaved([c.path], !c.saved);
+    });
+    card.addEventListener('click', (e) => {
+      if (e.shiftKey) clickSelect(c, 'range');
+      else if (e.ctrlKey) clickSelect(c, 'toggle');
+      else openEditor(c);
+    });
     attachDrag(card.querySelector('.handle'), () => c.path);
     grid.appendChild(card);
   }
+  updateSelBar();
 }
+
+function clickSelect(c, how) {
+  if (how === 'range' && anchorPath) {
+    const a = shown.findIndex((x) => x.path === anchorPath);
+    const b = shown.findIndex((x) => x.path === c.path);
+    if (a >= 0 && b >= 0) {
+      for (let i = Math.min(a, b); i <= Math.max(a, b); i++) selected.add(shown[i].path);
+    }
+  } else if (selected.has(c.path)) {
+    selected.delete(c.path);
+  } else {
+    selected.add(c.path);
+  }
+  anchorPath = c.path;
+  renderGrid();
+}
+
+function selectedClips() {
+  return lib.clips.filter((c) => selected.has(c.path));
+}
+
+function updateSelBar() {
+  const sel = selectedClips();
+  const savedCount = sel.filter((c) => c.saved).length;
+  const size = sel.reduce((s, c) => s + c.size_bytes, 0);
+  $('sel-info').textContent = sel.length
+    ? `${sel.length} ausgewählt · ${fmtSize(size)}` + (savedCount ? ` · davon ${savedCount} in Saved` : '')
+    : 'Nichts ausgewählt';
+  $('sel-none').disabled = !sel.length;
+  $('sel-delete').disabled = !sel.length;
+  $('sel-save').disabled = !sel.some((c) => !c.saved);
+  $('sel-unsave').disabled = !savedCount;
+  $('sel-all').textContent = category === 'saved' ? 'Alle auswählen' : 'Alle auswählen (ohne Saved)';
+}
+
+// "Alle auswählen": alle angezeigten Clips – außer denen in Saved. Nur in der
+// Ansicht "★ Saved" selbst werden diese ausgewählt.
+function selectAll() {
+  for (const c of shown) if (category === 'saved' || !c.saved) selected.add(c.path);
+  renderGrid();
+}
+
+function clearSelection() {
+  selected.clear();
+  renderGrid();
+}
+
+async function setSaved(paths, saved) {
+  if (ed && paths.includes(ed.clip.path)) releaseEditorFile();
+  try {
+    const newPaths = await invoke('clips_set_saved', { paths, saved });
+    paths.forEach((p, i) => { if (selected.delete(p)) selected.add(newPaths[i]); });
+    await loadLibrary();
+    return newPaths;
+  } catch (e) {
+    showError(e);
+    await loadLibrary();
+    return null;
+  }
+}
+
+async function deleteClips(clips) {
+  if (!clips.length) return false;
+  const saved = clips.filter((c) => c.saved).length;
+  const size = clips.reduce((s, c) => s + c.size_bytes, 0);
+  let msg = clips.length === 1
+    ? `"${clips[0].name}" (${fmtSize(size)}) in den Papierkorb verschieben?`
+    : `${clips.length} Clips (${fmtSize(size)}) in den Papierkorb verschieben?`;
+  if (saved) msg += `\n\nACHTUNG: ${saved === clips.length && saved === 1 ? 'Dieser Clip liegt' : `${saved} davon liegen`} in „Saved“ (behalten).`;
+  if (!confirm(msg)) return false;
+  if (ed && clips.some((c) => c.path === ed.clip.path)) releaseEditorFile();
+  try {
+    await invoke('clips_delete', { paths: clips.map((c) => c.path) });
+    for (const c of clips) selected.delete(c.path);
+    await loadLibrary();
+    return true;
+  } catch (e) {
+    showError(e);
+    await loadLibrary();
+    return false;
+  }
+}
+
+$('sel-all').addEventListener('click', selectAll);
+$('sel-none').addEventListener('click', clearSelection);
+$('sel-delete').addEventListener('click', () => deleteClips(selectedClips()));
+$('sel-save').addEventListener('click', () => setSaved(selectedClips().filter((c) => !c.saved).map((c) => c.path), true));
+$('sel-unsave').addEventListener('click', () => setSaved(selectedClips().filter((c) => c.saved).map((c) => c.path), false));
+
+window.addEventListener('keydown', (e) => {
+  if (currentView !== 'library') return;
+  const a = document.activeElement;
+  if (a.tagName === 'INPUT' && ['text', 'search', 'number'].includes(a.type)) return;
+  if (e.ctrlKey && (e.key === 'a' || e.key === 'A')) { e.preventDefault(); selectAll(); }
+  else if (e.key === 'Escape') clearSelection();
+  else if (e.key === 'Delete' && selected.size) { e.preventDefault(); deleteClips(selectedClips()); }
+});
 
 listen('thumb-ready', (e) => {
   const { path, thumb } = e.payload;
@@ -194,9 +351,9 @@ listen('thumb-ready', (e) => {
 });
 
 $('search').addEventListener('input', renderGrid);
-$('sort').addEventListener('change', renderGrid);
+for (const id of ['sort', 'f-time', 'f-kind']) $(id).addEventListener('change', renderGrid);
 $('btn-refresh').addEventListener('click', loadLibrary);
-$('btn-open-dir').addEventListener('click', () => lib.dir && invoke('open_path', { path: lib.dir }));
+$('btn-open-dir').addEventListener('click', () => lib.dir && invoke('open_path', { path: category === 'saved' ? lib.saved_dir : lib.dir }));
 
 // ------------------------------------------------------------------ Editor
 let ed = null;
@@ -221,6 +378,8 @@ function openEditor(clip) {
   $('x-result').classList.add('hidden');
   $('x-progress').classList.add('hidden');
   $('ed-name').value = clip.name;
+  $('x-to-saved').checked = lib.ui.exports_to_saved;
+  updateSaveButton();
   video.muted = true; // Ton kommt aus dem Mischer (alle Spuren)
   video.src = convertFileSrc(clip.path);
   renderTracks();
@@ -523,17 +682,35 @@ $('ed-rename').addEventListener('click', async () => {
     loadLibrary();
   } catch (e) { showError(e); }
 });
-$('ed-delete').addEventListener('click', async () => {
-  if (!confirm(`"${ed.clip.name}" in den Papierkorb verschieben?`)) return;
+// Video und Vorschau-Spuren loslassen, damit die Datei verschoben/gelöscht werden kann.
+function releaseEditorFile() {
   video.pause();
   teardownMixer();
   video.removeAttribute('src');
-  video.load(); // Datei freigeben
-  try {
-    await invoke('clip_delete', { path: ed.clip.path });
-    show('library');
-    loadLibrary();
-  } catch (e) { showError(e); }
+  video.load();
+}
+
+function updateSaveButton() {
+  $('ed-save').textContent = ed.clip.saved ? '★ In Saved – herausnehmen' : '☆ Behalten (nach Saved)';
+}
+
+$('ed-delete').addEventListener('click', async () => {
+  const lc = lib.clips.find((c) => c.path === ed.clip.path) || ed.clip;
+  if (await deleteClips([lc])) show('library');
+});
+$('ed-save').addEventListener('click', async () => {
+  const pos = video.currentTime;
+  const keep = { start: ed.start, end: ed.end, tracks: ed.tracks };
+  const r = await setSaved([ed.clip.path], !ed.clip.saved);
+  const c = r && lib.clips.find((x) => x.path === r[0]);
+  if (!c) { show('library'); return; }
+  // Editor mit dem neuen Pfad weiterführen, Schnitt und Mischung behalten.
+  openEditor(c);
+  Object.assign(ed, keep);
+  renderTracks();
+  applyGains();
+  updateTrim();
+  video.currentTime = pos;
 });
 $('ed-reveal').addEventListener('click', () => invoke('reveal', { path: ed.clip.path }));
 attachDrag($('ed-drag'), () => ed && ed.clip.path);
@@ -552,7 +729,9 @@ async function startExport(mode) {
   $('x-progress').classList.remove('hidden');
   $('x-bar').value = 0;
   try {
-    exportId = await invoke('export_start', { req: { input: ed.clip.path, start: ed.start, end: ed.end, mode, mix } });
+    exportId = await invoke('export_start', {
+      req: { input: ed.clip.path, start: ed.start, end: ed.end, mode, mix, to_saved: $('x-to-saved').checked },
+    });
   } catch (e) {
     $('x-progress').classList.add('hidden');
     showError(e);
@@ -576,7 +755,8 @@ listen('export-done', (e) => {
     return;
   }
   lastExport = d.path;
-  $('x-result-text').innerHTML = `<b>Fertig:</b> ${esc(fileName(d.path))}<br>${fmtSize(d.size_bytes)} · ${esc(d.detail)}`;
+  const inSaved = /[\\/]saved[\\/][^\\/]+$/i.test(d.path);
+  $('x-result-text').innerHTML = `<b>Fertig:</b> ${esc(fileName(d.path))}${inSaved ? ' <b>(★ in Saved)</b>' : ''}<br>${fmtSize(d.size_bytes)} · ${esc(d.detail)}`;
   $('x-result').classList.remove('hidden');
   loadLibrary();
 });
@@ -634,6 +814,11 @@ function renderSettings() {
     ${field('Rückmeldung nach dem Speichern', opt('general.notification', [['both', 'Meldung und Ton'], ['toast', 'Nur Meldung'], ['sound', 'Nur Ton'], ['none', 'Keine']]))}
     ${field('Mit Windows starten', `<input type="checkbox" id="autostart">`, 'Startet die Hintergrundaufnahme bei der Anmeldung (nicht dieses Fenster).')}
     ${field('Speicherordner', `<span class="row"><input type="text" data-path="clip.output_dir" data-type="text" size="50"><button id="pick-out">Durchsuchen …</button></span>`, '%USERPROFILE% usw. werden ersetzt.')}
+  </fieldset>
+  <fieldset><legend>Darstellung</legend>
+    ${field('Designmodus', opt('ui.design', settings.designs), 'Weitere Designs folgen.')}
+    ${field('Exporte direkt behalten', chk('ui.exports_to_saved'),
+      'Zugeschnittene und Discord-Exporte landen im Unterordner „Saved“ und sind damit von „Alle auswählen → Löschen“ ausgenommen. Lässt sich pro Export im Editor ändern.')}
   </fieldset>
   <fieldset><legend>Clip</legend>
     ${field('Sekunden vor dem Drücken', num('clip.seconds_before', 0, 1800))}
@@ -830,6 +1015,7 @@ $('s-save').addEventListener('click', async () => {
   try {
     const msg = await invoke('settings_save', { config: draft, autostart });
     $('s-msg').textContent = msg;
+    applyDesign(draft.ui.design);
     await loadSettings();
     loadLibrary();
     setTimeout(pollStatus, 1500);

@@ -32,8 +32,18 @@ legend { font-weight: bold; }
   flex: 1; overflow: auto; background: #fff; border: 1px solid #999; padding: 6px;
   display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; align-content: start;
 }
-.card { border: 1px solid #aaa; background: #f8f8f8; cursor: pointer; user-select: none; }
+#game-list, #cat-list { list-style: none; margin: 0; padding: 0; }
+#cat-list li { padding: 3px 8px; cursor: pointer; }
+#cat-list li.sel { background: #316ac5; color: #fff; }
+#selbar { background: #f5f4ee; border: 1px solid #bbb; padding: 3px 6px; }
+#selbar button:disabled { color: #999; }
+.card { border: 1px solid #aaa; background: #f8f8f8; cursor: pointer; user-select: none; position: relative; }
 .card:hover { border-color: #316ac5; background: #eef3ff; }
+.card.selected { border: 2px solid #316ac5; background: #d8e6ff; margin: -1px; }
+.card .sel-box { position: absolute; top: 4px; left: 4px; width: 20px; height: 20px; margin: 0; z-index: 2; cursor: pointer; }
+.card .badge { position: absolute; top: 4px; right: 4px; background: #f0c000; color: #000; font-weight: bold; padding: 0 5px; border: 1px solid #806000; z-index: 2; }
+.card .badge.edit { right: auto; left: 30px; background: #bde; border-color: #468; font-weight: normal; }
+.card .star { float: right; margin-left: 4px; padding: 0 5px; }
 .card .thumb { width: 100%; aspect-ratio: 16/9; background: #222; display: block; object-fit: cover; }
 .card .meta { padding: 3px 5px; }
 .card .title { font-weight: bold; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
