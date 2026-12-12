@@ -229,15 +229,31 @@ fn save(ctx: &ClipContext, p: &Pending, counter: u32) -> Result<SavedClip> {
             cmd.args(["-f", "s16le", "-ar", &SAMPLE_RATE.to_string(), "-ac", &CHANNELS.to_string(), "-i"]);
             cmd.arg(path);
         }
-        cmd.args(["-map", "0:v:0"]);
-        for i in 0..audio_inputs.len() {
-            cmd.args(["-map", &format!("{}:a:0", i + 1)]);
-        }
-        cmd.args(["-c:v", "copy"]);
-        if !audio_inputs.is_empty() {
-            cmd.args(["-c:a", "aac", "-b:a", &format!("{}k", cfg.audio.bitrate_kbps)]);
+        // Ausgabespuren: (Quelle für -map, Titel)
+        let mut tracks: Vec<(String, String)> = Vec::new();
+        if cfg.audio.mix_microphone && audio_inputs.len() >= 2 {
+            // Viele Player (und Discord) spielen nur Spur 1 → dort beides gemischt.
+            // normalize=0: Pegel nicht halbieren, so klingt es wie live gehört.
+            let ins: String = (1..=audio_inputs.len()).map(|i| format!("[{i}:a]")).collect();
+            cmd.arg("-filter_complex").arg(format!(
+                "{ins}amix=inputs={}:duration=first:normalize=0[mix]",
+                audio_inputs.len()
+            ));
+            let title = audio_inputs.iter().map(|(_, t)| *t).collect::<Vec<_>>().join(" + ");
+            tracks.push(("[mix]".into(), title));
         }
         for (i, (_, title)) in audio_inputs.iter().enumerate() {
+            tracks.push((format!("{}:a:0", i + 1), title.to_string()));
+        }
+        cmd.args(["-map", "0:v:0"]);
+        for (src, _) in &tracks {
+            cmd.args(["-map", src]);
+        }
+        cmd.args(["-c:v", "copy"]);
+        if !tracks.is_empty() {
+            cmd.args(["-c:a", "aac", "-b:a", &format!("{}k", cfg.audio.bitrate_kbps)]);
+        }
+        for (i, (_, title)) in tracks.iter().enumerate() {
             // handler_name wird von Playern (VLC, MPC) als Spurname angezeigt.
             cmd.arg(format!("-metadata:s:a:{i}")).arg(format!("handler_name={title}"));
             cmd.arg(format!("-disposition:a:{i}")).arg(if i == 0 { "default" } else { "0" });
@@ -267,7 +283,7 @@ fn save(ctx: &ClipContext, p: &Pending, counter: u32) -> Result<SavedClip> {
             before_secs: clock::secs(p.first.at - v_start),
             after_secs: clock::secs(v_end - p.last_at),
             truncated,
-            audio_tracks: audio_inputs.len(),
+            audio_tracks: tracks.len(),
             size_bytes,
         })
     })();

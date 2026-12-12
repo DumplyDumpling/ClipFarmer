@@ -62,10 +62,14 @@
 # Standardgerät "Sonar - Gaming" enthält nur den Spiel-Kanal, nicht Chat/Discord.
 # Namen anzeigen:  clipfarmer.exe --list-audio-devices
 # system_device = "G435"
-# Mikrofon als zweite Tonspur
+# Mikrofon aufnehmen
 # microphone = false
 # Teil des Mikrofon-Namens, z. B. "Yeti". Leer = Standard-Aufnahmegerät von Windows.
 # microphone_device = "Yeti"
+# true: Tonspur 1 = Systemsound + Mikrofon gemischt (das hören alle Player und Discord),
+#       danach Systemsound und Mikrofon noch einmal einzeln (zum späteren Schneiden).
+# false: nur die getrennten Spuren (viele Player spielen dann nur Spur 1 = ohne Mikrofon).
+# mix_microphone = true
 # AAC-Bitrate pro Spur in kbit/s
 # bitrate_kbps = 160
 

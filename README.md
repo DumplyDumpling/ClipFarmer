@@ -116,8 +116,9 @@ als Meldung angezeigt, die laufende Aufnahme bleibt dann bestehen.
 | `audio.enabled` | `true` | Ton komplett an/aus |
 | `audio.system` | `true` | Systemsound per Loopback |
 | `audio.system_device` | Standardgerät | Teil des Gerätenamens, z. B. `"Realtek"` |
-| `audio.microphone` | `false` | Mikrofon als **zweite Tonspur** |
+| `audio.microphone` | `false` | Mikrofon aufnehmen |
 | `audio.microphone_device` | Standardgerät | Teil des Gerätenamens |
+| `audio.mix_microphone` | `true` | Spur 1 = Spiel + Mikrofon gemischt, danach beide einzeln. `false` = nur getrennte Spuren (die meisten Player spielen nur Spur 1) |
 | `audio.bitrate_kbps` | `160` | AAC pro Spur |
 | `audio.offset_ms` | `0` | Ton verschieben (+ = später), für feste Latenzen |
 
@@ -264,8 +265,9 @@ das Log in `%LOCALAPPDATA%\ClipFarmer\clipfarmer.log`.
    ```
    Achtung: Das Skript zeigt ~30 s lang ein blinkendes Testbild im Vollbild und piept leise.
    Maßgeblich ist der Median. Unter ±45 ms gilt als lippensynchron.
-   Mikrofon: `microphone = true` setzen und neu laden. In VLC unter *Audio → Audiospur*
-   erscheinen „Systemsound“ und „Mikrofon“.
+   Mikrofon: `microphone = true` setzen und neu laden. Jeder Player spielt dann Spur 1
+   „Systemsound + Mikrofon“. In VLC erscheinen unter *Audio → Audiospur* zusätzlich
+   „Systemsound“ und „Mikrofon“ einzeln.
 4. **Tray + Config.** Rechtsklick auf das Symbol, alle Menüpunkte durchprobieren. In der
    Config z. B. `hotkey = "Ctrl+Alt+F8"` setzen und „Konfiguration neu laden“ klicken: Der
    Menüeintrag zeigt den neuen Hotkey, und der alte funktioniert nicht mehr.

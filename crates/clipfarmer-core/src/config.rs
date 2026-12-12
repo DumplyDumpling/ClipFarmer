@@ -81,10 +81,13 @@ pub struct AudioConfig {
     /// Teil des Namens des Ausgabegeräts, dessen Ton aufgenommen wird.
     /// Leer = Standard-Ausgabegerät von Windows (folgt Gerätewechseln automatisch).
     pub system_device: Option<String>,
-    /// Mikrofon als zweite Tonspur.
+    /// Mikrofon aufnehmen.
     pub microphone: bool,
     /// Teil des Gerätenamens, z. B. "Yeti". Leer = Standard-Aufnahmegerät.
     pub microphone_device: Option<String>,
+    /// Spur 1 = Systemsound + Mikrofon gemischt (hören alle Player/Discord),
+    /// dahinter die Einzelspuren. `false`: nur getrennte Spuren.
+    pub mix_microphone: bool,
     /// AAC-Bitrate pro Spur in kbit/s.
     pub bitrate_kbps: u32,
     /// Ton gegenüber dem Bild verschieben (ms). Positiv = Ton später, negativ = früher.
@@ -177,6 +180,7 @@ impl Default for AudioConfig {
             system_device: None,
             microphone: false,
             microphone_device: None,
+            mix_microphone: true,
             bitrate_kbps: 160,
             offset_ms: 0,
         }
