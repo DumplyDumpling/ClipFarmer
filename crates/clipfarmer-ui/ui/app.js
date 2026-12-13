@@ -1,6 +1,6 @@
-// ClipFarmer-Oberfläche: Funktion. Das Aussehen kommt aus style.css/aozora.css,
-// Effekte des Designs „Aozora“ aus aozora.js – sie hören auf die cf:…-Ereignisse,
-// die hier ausgelöst werden.
+// ClipFarmer-Oberfläche: Funktion. Das Aussehen kommt aus style.css bzw.
+// aozora.css/outlaw.css, Effekte der aufwendigen Designs aus shell.js, aozora.js
+// und outlaw.js – sie hören auf die cf:…-Ereignisse, die hier ausgelöst werden.
 'use strict';
 
 const { invoke, convertFileSrc } = window.__TAURI__.core;
@@ -9,20 +9,23 @@ const $ = (id) => document.getElementById(id);
 window.addEventListener('error', (e) => invoke('log_js', { msg: `${e.message} (${e.filename}:${e.lineno})` }));
 window.addEventListener('unhandledrejection', (e) => invoke('log_js', { msg: 'Promise: ' + String(e.reason) }));
 
-// Ereignis für aozora.js (Animationen, Hinweise). Ohne Zuhörer passiert nichts.
+// Ereignis für shell.js und die Designs (Animationen, Hinweise). Ohne Zuhörer passiert nichts.
 const emit = (name, detail) => document.dispatchEvent(new CustomEvent('cf:' + name, { detail }));
 const root = document.documentElement;
-// Aufwendige Übergänge nur im Design „Aozora“ und ohne „Animationen reduzieren“.
-const fancy = () => root.dataset.design === 'aozora' && !root.classList.contains('reduce-motion')
+// Designs mit eigener Titelleiste, Hinweisen und Animationen.
+const RICH_DESIGNS = ['aozora', 'outlaw'];
+const richDesign = () => RICH_DESIGNS.includes(root.dataset.design);
+// Aufwendige Übergänge nur dort und ohne „Animationen reduzieren“.
+const fancy = () => richDesign() && !root.classList.contains('reduce-motion')
   && !matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-// Kurze Rückmeldung: in Aozora als eingeblendeter Hinweis, sonst wie bisher als Dialog.
+// Kurze Rückmeldung: in Aozora/Outlaw als eingeblendeter Hinweis, sonst als Dialog.
 function notify(msg, kind = 'info') {
-  if (root.dataset.design === 'aozora' && window.cfToast) window.cfToast(msg, kind);
+  if (richDesign() && window.cfToast) window.cfToast(msg, kind);
   else alert(msg);
 }
 
-// Farbe einer Tonspur nach ihrer Bedeutung (nur Aozora zeigt sie), sonst nach Position.
+// Farbe einer Tonspur nach ihrer Bedeutung (zeigen Aozora/Outlaw), sonst nach Position.
 function trackTone(name, i) {
   const n = String(name).toLowerCase();
   const k = /spotify|musik|music/.test(n) ? 0 : /mic|mikro/.test(n) ? 1 : /discord|voice|team/.test(n) ? 2
@@ -120,7 +123,7 @@ async function pollStatus() {
   $('st-gauge').style.setProperty('--fill', (fill * 100).toFixed(1) + '%');
   $('st-tracks').innerHTML = s.tracks.map((t, i) =>
     `<span class="trk" style="--tc:${trackTone(t.name, i)}" title="${esc(t.device ?? '–')}">${esc(t.name)}<span class="dev">: ${esc(t.device ?? '–')}</span></span>`).join('<span class="dot"> · </span>') || 'kein Ton';
-  // Tasten einzeln, damit Aozora sie als Tastenkappen zeigen kann.
+  // Tasten einzeln, damit die Designs sie als Tastenkappen zeigen können.
   $('st-hotkey').innerHTML = s.hotkey ? s.hotkey.split('+').map((k) => `<kbd>${esc(k)}</kbd>`).join('<span class="plus">+</span>') : 'nicht registriert';
   $('btn-clipper').textContent = 'Clipper beenden';
   $('btn-clip').disabled = false;
@@ -265,7 +268,7 @@ let gridKey = null;           // Filterzustand der letzten Anzeige
 let freshNames = new Set();   // seit dem vorigen Laden neu dazugekommen (Namen: Pfade ändern sich beim Verschieben)
 let pulse = new Set();        // gerade (ab)gewählte Karten – kleine Animation
 
-// Feste Farbe pro Spiel (Aozora: Raute neben dem Namen).
+// Feste Farbe pro Spiel (Aozora: Raute, Outlaw: Tintenpunkt neben dem Namen).
 const GAME_COLORS = ['#3d8fd1', '#f2a541', '#e8604c', '#6f9a4b', '#8d7ad6', '#2fa59a', '#d9739b'];
 function gameColor(name) {
   let h = 0;
@@ -937,9 +940,9 @@ function renderSettings() {
   </fieldset>
   <fieldset><legend>Darstellung</legend>
     ${field('Designmodus', opt('ui.design', settings.designs),
-      'Original = schlicht hell · Original Darkmode = dasselbe dunkel · Aozora = Himmel, Animationen, eigene Titelleiste.')}
+      'Original = schlicht hell · Original Darkmode = dasselbe dunkel · Aozora = Anime-Himmel · Outlaw = Wilder Westen bei Nacht. Aozora und Outlaw haben eigene Titelleiste und Animationen.')}
     ${field('Animationen reduzieren', chk('ui.reduce_motion'),
-      'Nur für Aozora: Wolken, Lichtpunkte und Flug-Animationen bleiben aus – spart etwas Leistung, solange das Fenster offen ist.')}
+      'Für Aozora und Outlaw: Himmel, Glut, Staub und Flug-Effekte bleiben aus – spart etwas Leistung, solange das Fenster offen ist.')}
     ${field('Exporte direkt behalten', chk('ui.exports_to_saved'),
       'Zugeschnittene und Discord-Exporte landen im Unterordner „Saved“ und sind damit von „Alle auswählen → Löschen“ ausgenommen. Lässt sich pro Export im Editor ändern.')}
   </fieldset>

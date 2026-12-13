@@ -5,7 +5,8 @@
    abgeschnittene Ecken, kleine Mono-Beschriftungen und Sticker.
    Farben haben Rollen: Himmelblau = Auswahl, Bernstein = Aktion/Behalten,
    Koralle = Aufnahme/Löschen, Moos/Lila/Türkis = Tonspuren und Spiele.
-   Alles gilt nur unter html[data-design="aozora"]; Effekte in aozora.js.
+   Alles gilt nur unter html[data-design="aozora"]; Effekte in aozora.js,
+   Titelleiste/Hinweise/Takt in shell.js.
    ========================================================================== */
 
 @font-face { font-family: "Unbounded"; src: url(fonts/unbounded.woff2) format("woff2"); font-weight: 200 900; font-display: swap; }
@@ -63,7 +64,7 @@
   }
   ::selection { background: var(--amber-2); color: var(--ink); }
   .o-only { display: none; }
-  .a-only { display: revert; }
+  .a-only, .az-only { display: revert; }
   .muted { color: var(--ink-3); }
   .small { font-size: 11px; }
   .mono { font-family: var(--f-mono); }
@@ -613,7 +614,7 @@
       linear-gradient(var(--b), var(--b)) right bottom / var(--t) var(--l) no-repeat;
   }
   #vframe::after {
-    content: attr(data-meta); position: absolute; left: 14px; top: 12px; z-index: 1; pointer-events: none;
+    content: "▶ " attr(data-meta); position: absolute; left: 14px; top: 12px; z-index: 1; pointer-events: none;
     font: 600 8.5px var(--f-mono); letter-spacing: .18em; color: rgba(255, 255, 255, .8);
     background: rgba(8, 12, 20, .45); padding: 4px 8px; border-radius: 5px;
   }
@@ -875,7 +876,8 @@
   :root[data-design="aozora"] .sky-motes { display: none; }
 }
 
-/* ----------------------------------------------------------- Keyframes */@keyframes az-pop { from { transform: rotate(45deg) scale(0); } }
+/* ----------------------------------------------------------- Keyframes */
+@keyframes az-pop { from { transform: rotate(45deg) scale(0); } }
 @keyframes az-land { from { opacity: 0; transform: translateY(16px) scale(.97); } }
 @keyframes az-brackets { from { opacity: 0; transform: scale(1.06); } }
 @keyframes az-sticker { from { opacity: 0; transform: rotate(-30deg) scale(2); } }

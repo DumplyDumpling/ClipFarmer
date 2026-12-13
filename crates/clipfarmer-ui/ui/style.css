@@ -1,5 +1,6 @@
 /* ClipFarmer – gemeinsame Grundlage und die Designs „Original“ und
-   „Original Darkmode“. Das Design „Aozora“ steht in aozora.css.
+   „Original Darkmode“. Die Designs „Aozora“ und „Outlaw“ stehen in aozora.css
+   bzw. outlaw.css.
    Welches gilt, entscheidet <html data-design="…"> (siehe index.html/app.js). */
 
 /* ------------------------------------------------------------ Grundlage */
@@ -11,8 +12,10 @@ button, select, input { font: inherit; }
 .spacer { flex: 1; }
 .view { flex: 1; min-height: 0; overflow: auto; }
 
-/* Nur für Aozora gedachte Bausteine – in den anderen Designs unsichtbar. */
-#sky, #toasts, .brand, .winctl, .view-head, #st-gauge, #tl-ruler, .card .dur, .fx-layer, .a-only { display: none; }
+/* Bausteine der aufwendigen Designs – in den Original-Designs unsichtbar.
+   .a-only = Aozora und Outlaw, .az-only = nur Aozora, .ol-only = nur Outlaw. */
+#sky, #toasts, .brand, .winctl, .view-head, #st-gauge, #tl-ruler, .card .dur, .fx-layer,
+.a-only, .az-only, .ol-only { display: none; }
 
 /* ------------------------------------------- Original (Windows-XP-Stil) */
 :root:is([data-design="original"], [data-design="original-dark"]) {

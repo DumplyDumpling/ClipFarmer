@@ -3,7 +3,8 @@
 //! Aufnahme macht weiterhin clipfarmer.exe im Hintergrund (Verbindung per Pipe).
 //!
 //! Das Frontend (ui/) ist schlichtes HTML/JS ohne Build-Schritt; Designs:
-//! style.css (Original, Original Darkmode) und aozora.css/aozora.js.
+//! style.css (Original, Original Darkmode), dazu für die aufwendigen Designs
+//! shell.js (gemeinsame Teile) und aozora.css/.js bzw. outlaw.css/.js.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -475,12 +476,12 @@ fn settings_save(config: Config, autostart: bool) -> R<String> {
 }
 
 // ---------------------------------------------------------------------------
-// Fenster (eigene Titelleiste im Design "Aozora")
+// Fenster (eigene Titelleiste in den Designs "Aozora" und "Outlaw")
 // ---------------------------------------------------------------------------
 
 /// Designs, die ihre eigene Titelleiste zeichnen (Fenster ohne Windows-Rahmen).
 fn design_frameless(design: &str) -> bool {
-    design == "aozora"
+    matches!(design, "aozora" | "outlaw")
 }
 
 /// Windows-Titelleiste an/aus – je nach Design.
@@ -547,14 +548,20 @@ fn main() {
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+    let mut builder = tauri::Builder::default();
+    // Nur ein Fenster: ein zweiter Start holt das vorhandene nach vorn. Für Tests
+    // erlaubt ein Debug-Build mit CLIPFARMER_UI_MULTI=1 eine zweite Instanz.
+    let multi = cfg!(debug_assertions) && std::env::var_os("CLIPFARMER_UI_MULTI").is_some();
+    if !multi {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.unminimize();
                 let _ = w.show();
                 let _ = w.set_focus();
             }
-        }))
+        }));
+    }
+    builder
         .plugin(tauri_plugin_dialog::init())
         .manage(UiState {
             cache: Mutex::new(cache),

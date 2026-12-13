@@ -41,8 +41,12 @@ pub struct UiConfig {
 }
 
 /// Verfügbare Designs der Übersicht (Wert, Anzeigename).
-pub const DESIGNS: &[(&str, &str)] =
-    &[("original", "Original"), ("original-dark", "Original Darkmode"), ("aozora", "Aozora")];
+pub const DESIGNS: &[(&str, &str)] = &[
+    ("original", "Original"),
+    ("original-dark", "Original Darkmode"),
+    ("aozora", "Aozora"),
+    ("outlaw", "Outlaw"),
+];
 
 impl Default for UiConfig {
     fn default() -> Self {

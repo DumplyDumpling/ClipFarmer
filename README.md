@@ -188,10 +188,26 @@ wirkt sofort, die Aufnahme läuft dabei weiter.
 | **Original** | Schlicht, hell, normale Windows-Fensterleiste. |
 | **Original Darkmode** | Wie Original, in dunklen, warmen Grautönen. |
 | **Aozora** (青空, „blauer Himmel“) | Anime-Himmel oben, warmes Papier als „Logbuch“ in der Mitte, dunkle Instrumentenleiste unten. Eigene Titelleiste, Schriften und Animationen. |
+| **Outlaw** | Wilder Westen um 1899, nachts am Lagerfeuer: Tafelberge, Kakteen und Telegrafenleitung unter dem Sternenhimmel, darauf Papiere wie Kontobuch, Telegramm und Fotografie. Eigene Titelleiste, Schriften und Animationen. |
 
-**Aozora im Einzelnen:**
+**Aozora und Outlaw gemeinsam:**
 - **Eigene Titelleiste:** Ziehen verschiebt das Fenster, Doppelklick maximiert, rechts
   Minimieren/Maximieren/Schließen. Die Fenstergröße ziehst du wie gewohnt an den Rändern.
+- **Sparsam:**
+  - Dauerbewegungen (Himmel, Glut) laufen mit 24 Bildern/s, unabhängig von der
+    Bildwiederholrate des Monitors. Gemessen auf einem 144-Hz-Bildschirm mit offenem
+    Fenster im Vordergrund: grob 10–25 % eines CPU-Kerns, je nach Fenstergröße.
+  - Ist das Fenster minimiert oder länger als 4 s im Hintergrund (z. B. im Spiel), steht
+    alles still (≈ 2 %).
+  - Im Editor laufen Pegel und Tonmischung nur während der Wiedergabe.
+- **„Animationen reduzieren“** (Einstellungen → *Darstellung*, oder die Windows-Einstellung
+  „Animationseffekte“ aus): Die Szene steht still, Übergänge und Flug-Effekte entfallen (≈ 2 %).
+- **Schriften** liegen unter `crates/clipfarmer-ui/ui/fonts` und sind in die Exe eingebaut.
+  Es wird nichts aus dem Internet geladen. Lizenztexte liegen daneben: Unbounded, M PLUS 1,
+  Martian Mono, Rye und Old Standard TT unter der SIL Open Font License, Special Elite unter
+  der Apache License 2.0.
+
+**Aozora im Einzelnen:**
 - **Farben haben eine Bedeutung:** Himmelblau = Auswahl, Bernstein = Aktion/Saved,
   Koralle = Aufnahme/Löschen. Jede Tonspur hat ihre feste Farbe (Spotify Moos, Mikrofon
   Koralle, Discord Flieder, Spiel & Rest Himmel, Gesamt Bernstein), ebenso jedes Spiel.
@@ -203,17 +219,36 @@ wirkt sofort, die Aufnahme läuft dabei weiter.
     Papierflieger zur Bibliothek.
   - Beim Behalten fliegen Sterne zu „Saved“.
   - Meldungen erscheinen als kleine Kärtchen statt als Fenster.
-- **Sparsam:**
-  - Der Himmel bewegt sich mit 24 Bildern/s, unabhängig von der Bildwiederholrate des
-    Monitors. Gemessen auf einem 144-Hz-Bildschirm: rund 10 % eines CPU-Kerns.
-  - Ist das Fenster minimiert oder länger als 4 s im Hintergrund (z. B. im Spiel), steht
-    alles still (≈ 2 %).
-  - Im Editor laufen Pegel und Tonmischung nur während der Wiedergabe.
-- **„Animationen reduzieren“** (Einstellungen → *Darstellung*, oder die Windows-Einstellung
-  „Animationseffekte“ aus): Der Himmel steht still, Übergänge entfallen.
-- Schriften: Unbounded, M PLUS 1 und Martian Mono liegen unter
-  `crates/clipfarmer-ui/ui/fonts` (SIL Open Font License, Lizenztexte daneben) und sind in die
-  Exe eingebaut. Es wird nichts aus dem Internet geladen.
+
+**Outlaw im Einzelnen:**
+- **Papiere statt Panels:**
+  - Die Seitenleiste ist ein Kontobuch mit roter Randlinie, Punktlinien und
+    Zeigehand (☛) am gewählten Eintrag.
+  - Clips sind alte Fotografien: sepiagetönt, beim Darüberfahren oder Auswählen in Farbe.
+  - Einstellungen sind ein Formular mit römischen Abschnittsnummern, darunter ein Holzbrett
+    mit den Speicher-Knöpfen.
+- **Zeichen:**
+  - Ausgewählte Clips umkreist ein roter Stift.
+  - Saved-Clips tragen ein rotes Wachssiegel, bearbeitete einen blauen Gummistempel und
+    neue einen roten „NEU“-Stempel.
+  - Die Statusleiste ist ein Telegrafenstreifen mit Schreibmaschinentasten.
+- **Farben:** Messing = Aktion, Blutrot = Aufnahme/Löschen/Auswahl, Violett = Discord. Jede
+  Tonspur hat ihre feste Farbe (Spotify Salbei, Mikrofon Rot, Discord Violett, Spiel & Rest
+  Türkis, Gesamt Messing).
+- **Animationen:**
+  - Funkelnde Sterne, gelegentlich eine Sternschnuppe.
+  - Aufsteigende Glut, Staub im Laternenlicht und flackerndes Feuer.
+  - Kacheln werden wie Karten ausgeteilt.
+- **Beim Clip-Speichern:**
+  - Die Revolvertrommel im Knopf lädt während des Nachlaufs Kammer für Kammer und dreht sich.
+  - Ist der Clip fertig, blitzt das Blitzpulver eines Fotografen auf, mit Rauch.
+  - Die Meldung kommt als Telegramm.
+- **Beim Behalten** fliegen Goldnuggets ins Kontobuch zu „Saved“, und das Siegel wird
+  aufgedrückt.
+- **Im Editor:**
+  - Das Video sitzt in einem Messingrahmen, die Zeitleiste ist ein Filmstreifen.
+  - Der Export-Fortschritt brennt als Zündschnur ab.
+  - Das fertige Ergebnis kommt als Depesche mit Siegel zum Ziehen nach Discord.
 
 ---
 
@@ -249,8 +284,8 @@ als Meldung angezeigt, die laufende Aufnahme bleibt dann bestehen.
 | `audio.bitrate_kbps` | `160` | AAC pro Spur |
 | `audio.offset_ms` | `0` | Ton verschieben (+ = später), für feste Latenzen |
 | `[[audio.tracks]]` | siehe unten | Liste der Tonspuren in Clip-Reihenfolge |
-| `ui.design` | `"original"` | Aussehen der Übersicht: `original`, `original-dark` (Original Darkmode) oder `aozora` |
-| `ui.reduce_motion` | `false` | Animationen im Design Aozora reduzieren |
+| `ui.design` | `"original"` | Aussehen der Übersicht: `original`, `original-dark` (Original Darkmode), `aozora` oder `outlaw` |
+| `ui.reduce_motion` | `false` | Animationen in den Designs Aozora und Outlaw reduzieren |
 | `ui.exports_to_saved` | `true` | Exporte direkt in den Unterordner `Saved` legen |
 
 Ändern sich nur Hotkey, Meldungen oder `ui.*`, läuft die Aufnahme beim Neuladen weiter und
@@ -368,7 +403,9 @@ crates/clipfarmer-app/    Tray, globaler Hotkey, Toast/Ton, Pipe-Server (dünne 
 crates/clipfarmer-ui/     Übersicht (Tauri 2): src/main.rs Befehle, src/winshell.rs Ziehen/
                           Kopieren/Papierkorb/Autostart, ui/ HTML/JS ohne Node:
                           app.js Funktion, style.css Original(-Darkmode),
-                          aozora.css/.js Design Aozora, fonts/ (OFL)
+                          shell.js Gemeinsames der Designs (Titelleiste, Takt,
+                          Meldungen), aozora.css/.js und outlaw.css/.js die
+                          Designs, fonts/ (OFL bzw. Apache-2.0)
 tools/sync-test.ps1       misst den Bild-Ton-Versatz automatisch
 tools/measure.ps1         misst RAM/CPU und testet den echten Hotkey
 ```
@@ -455,6 +492,10 @@ das Log in `%LOCALAPPDATA%\ClipFarmer\clipfarmer.log`.
    - Eine ungültige Eingabe (z. B. zwei Spuren mit gleichem Namen) wird mit Meldung abgelehnt.
    - Automatisch: `cargo run -p clipfarmer-core --example export_test --release -- <clip.mp4> <zielordner>`
      prüft Einlesen, Vorschaubild, Schnell-Schnitt und Discord-Export.
+   - Entwickeln, während die eigene Übersicht offen bleibt: Ein **Debug-Build** startet mit
+     `CLIPFARMER_UI_MULTI=1` eine zweite Übersicht. Mit `WEBVIEW2_USER_DATA_FOLDER` bekommt
+     sie ein eigenes WebView-Profil, mit einem anderen `APPDATA` eine eigene Konfiguration.
+     Release-Builds ignorieren die Variable.
 
 ---
 
@@ -515,4 +556,5 @@ Rechenzeit mit dem Spiel, siehe Grenzen. Miss im Spiel bitte selbst (Schritt 5).
 
 ## Lizenz
 
-MIT
+MIT. Die mitgelieferten Schriften unter `crates/clipfarmer-ui/ui/fonts` behalten ihre eigenen
+Lizenzen (SIL Open Font License bzw. Apache License 2.0, Texte im selben Ordner).

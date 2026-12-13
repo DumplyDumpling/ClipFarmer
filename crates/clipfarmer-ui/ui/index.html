@@ -9,26 +9,33 @@
   (function () {
     var d = 'original', m = false;
     try { d = localStorage.getItem('cf.design') || d; m = localStorage.getItem('cf.reduceMotion') === '1'; } catch (e) { /* egal */ }
-    if (['original', 'original-dark', 'aozora'].indexOf(d) < 0) d = 'original';
+    if (['original', 'original-dark', 'aozora', 'outlaw'].indexOf(d) < 0) d = 'original';
     document.documentElement.dataset.design = d;
     if (m) document.documentElement.classList.add('reduce-motion');
   })();
 </script>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="aozora.css">
+<link rel="stylesheet" href="outlaw.css">
 </head>
 <body>
 <div id="sky" aria-hidden="true"></div>
 
 <div id="toolbar">
   <div class="brand" aria-hidden="true">
-    <svg class="logo" viewBox="0 0 32 32">
+    <svg class="logo az-only" viewBox="0 0 32 32">
       <path class="logo-frame" d="M16 1.8 30.2 16 16 30.2 1.8 16Z"/>
       <path class="logo-play" d="M12.6 10.4 22 16l-9.4 5.6Z"/>
       <path class="logo-leaf" d="M12.6 10.4c-.9-3.3 1.2-6 5.1-6.4-.1 3.4-2.1 5.7-5.1 6.4Z"/>
     </svg>
+    <svg class="logo ol-only" viewBox="0 0 32 32">
+      <path class="shoe" d="M7.2 4.5v10.2a8.8 8.8 0 0 0 17.6 0V4.5"/>
+      <path class="shoe-tip" d="M4.9 3.2h4.6v2.6H4.9zM22.5 3.2h4.6v2.6h-4.6z"/>
+      <g class="nails"><circle cx="7.2" cy="9" r=".95"/><circle cx="7.6" cy="14.6" r=".95"/><circle cx="10.2" cy="20.4" r=".95"/><circle cx="24.8" cy="9" r=".95"/><circle cx="24.4" cy="14.6" r=".95"/><circle cx="21.8" cy="20.4" r=".95"/></g>
+      <path class="shoe-play" d="M13.6 8.6 20.2 12.6 13.6 16.6Z"/>
+    </svg>
     <span class="wordmark">ClipFarmer</span>
-    <span class="edition">青空 · Aozora</span>
+    <span class="edition"><span class="az-only">青空 · Aozora</span><span class="ol-only">Est. 1899</span></span>
   </div>
   <nav class="tabs">
     <button class="tab active" data-view="library" data-ja="記録">Clips</button>
@@ -54,7 +61,7 @@
   </div>
   <div id="library-main">
     <div id="lib-head" class="view-head">
-      <div class="kicker"><span lang="ja">記録</span> Logbuch</div>
+      <div class="kicker"><span lang="ja" class="az-only">記録</span><span class="az-only">Logbuch</span><span class="ol-only">Register der Clips · Nr. I</span></div>
       <h1 id="lib-title">Alle Clips</h1>
       <div id="lib-sub" class="sub"></div>
     </div>
@@ -121,7 +128,7 @@
         <span class="muted small">Leertaste = Play/Pause · ←/→ = 1 s · I = Start · O = Ende</span>
       </div>
       <fieldset id="trim-box">
-        <legend>Zuschneiden – die blauen Griffe an den Enden ziehen</legend>
+        <legend>Zuschneiden – Griffe an den Enden ziehen</legend>
         <div id="timeline">
           <div id="tl-ruler"></div>
           <div id="tl-sel"></div>
@@ -186,7 +193,7 @@
 <!-- ============ Einstellungen ============ -->
 <div id="view-settings" class="view hidden">
   <div class="view-head" id="set-head">
-    <div class="kicker"><span lang="ja">設定</span> Konfiguration</div>
+    <div class="kicker"><span lang="ja" class="az-only">設定</span><span class="az-only">Konfiguration</span><span class="ol-only">Formular · Nr. II</span></div>
     <h1>Einstellungen</h1>
     <div class="sub">Steht in config.toml · die Aufnahme übernimmt Änderungen beim Speichern</div>
   </div>
@@ -207,6 +214,8 @@
 </div>
 
 <script src="app.js"></script>
+<script src="shell.js"></script>
 <script src="aozora.js"></script>
+<script src="outlaw.js"></script>
 </body>
 </html>
