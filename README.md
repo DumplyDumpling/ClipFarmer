@@ -111,7 +111,8 @@ clipfarmer.exe --exit-after 120        (Test) nach 120 s beenden
 ## Übersicht: Clips, Zuschneiden, Discord, Einstellungen
 
 `clipfarmer-ui.exe` öffnest du per Doppelklick auf das Tray-Symbol, über das Tray-Menü oder
-direkt. Das Aussehen ist absichtlich schlicht: Erst kommt die Funktion, das Design folgt später.
+direkt. Das Aussehen wählst du in den Einstellungen unter *Darstellung → Designmodus*, siehe
+[Designs](#designs).
 
 **Clips.**
 - Links stehen die Spiele mit der Anzahl ihrer Clips. Erkannt wird das Spiel am
@@ -177,6 +178,43 @@ Hintergrundaufnahme neu. Dabei startet die Aufnahme neu, der Buffer beginnt also
 Die Übersicht spricht mit der Hintergrundaufnahme über eine lokale Named Pipe
 (`\\.\pipe\ClipFarmer.<Benutzer>`, nur für den eigenen Rechner). Ist die Übersicht zu, kostet sie nichts.
 
+### Designs
+
+Einstellungen → *Darstellung* → **Designmodus**, dann „Speichern und übernehmen“. Der Wechsel
+wirkt sofort, die Aufnahme läuft dabei weiter.
+
+| Design | Aussehen |
+|---|---|
+| **Original** | Schlicht, hell, normale Windows-Fensterleiste. |
+| **Original Darkmode** | Wie Original, in dunklen, warmen Grautönen. |
+| **Aozora** (青空, „blauer Himmel“) | Anime-Himmel oben, warmes Papier als „Logbuch“ in der Mitte, dunkle Instrumentenleiste unten. Eigene Titelleiste, Schriften und Animationen. |
+
+**Aozora im Einzelnen:**
+- **Eigene Titelleiste:** Ziehen verschiebt das Fenster, Doppelklick maximiert, rechts
+  Minimieren/Maximieren/Schließen. Die Fenstergröße ziehst du wie gewohnt an den Rändern.
+- **Farben haben eine Bedeutung:** Himmelblau = Auswahl, Bernstein = Aktion/Saved,
+  Koralle = Aufnahme/Löschen. Jede Tonspur hat ihre feste Farbe (Spotify Moos, Mikrofon
+  Koralle, Discord Flieder, Spiel & Rest Himmel, Gesamt Bernstein), ebenso jedes Spiel.
+- **Animationen:**
+  - Ziehende Wolken und Lichtpunkte am Himmel.
+  - Kacheln „landen“ beim Laden.
+  - Der Aufnahmepunkt atmet.
+  - Beim Clip-Speichern füllt sich der Knopf bis zum Ende des Nachlaufs, danach fliegt ein
+    Papierflieger zur Bibliothek.
+  - Beim Behalten fliegen Sterne zu „Saved“.
+  - Meldungen erscheinen als kleine Kärtchen statt als Fenster.
+- **Sparsam:**
+  - Der Himmel bewegt sich mit 24 Bildern/s, unabhängig von der Bildwiederholrate des
+    Monitors. Gemessen auf einem 144-Hz-Bildschirm: rund 10 % eines CPU-Kerns.
+  - Ist das Fenster minimiert oder länger als 4 s im Hintergrund (z. B. im Spiel), steht
+    alles still (≈ 2 %).
+  - Im Editor laufen Pegel und Tonmischung nur während der Wiedergabe.
+- **„Animationen reduzieren“** (Einstellungen → *Darstellung*, oder die Windows-Einstellung
+  „Animationseffekte“ aus): Der Himmel steht still, Übergänge entfallen.
+- Schriften: Unbounded, M PLUS 1 und Martian Mono liegen unter
+  `crates/clipfarmer-ui/ui/fonts` (SIL Open Font License, Lizenztexte daneben) und sind in die
+  Exe eingebaut. Es wird nichts aus dem Internet geladen.
+
 ---
 
 ## Konfiguration
@@ -211,11 +249,14 @@ als Meldung angezeigt, die laufende Aufnahme bleibt dann bestehen.
 | `audio.bitrate_kbps` | `160` | AAC pro Spur |
 | `audio.offset_ms` | `0` | Ton verschieben (+ = später), für feste Latenzen |
 | `[[audio.tracks]]` | siehe unten | Liste der Tonspuren in Clip-Reihenfolge |
-| `ui.design` | `"original"` | Aussehen der Übersicht (Designmodus; weitere folgen) |
+| `ui.design` | `"original"` | Aussehen der Übersicht: `original`, `original-dark` (Original Darkmode) oder `aozora` |
+| `ui.reduce_motion` | `false` | Animationen im Design Aozora reduzieren |
 | `ui.exports_to_saved` | `true` | Exporte direkt in den Unterordner `Saved` legen |
 
 Ändern sich nur Hotkey, Meldungen oder `ui.*`, läuft die Aufnahme beim Neuladen weiter und
-der Buffer bleibt erhalten. Bei allen anderen Änderungen startet sie neu.
+der Buffer bleibt erhalten. Bei allen anderen Änderungen startet sie neu. Der Abschnitt
+`[ui]` betrifft nur die Übersicht: Ein unbekannter Wert dort (z. B. ein Design einer neueren
+Version) hält die Aufnahme nie an. Die Übersicht nimmt dann „Original“.
 
 **Tonspuren.** Jede `[[audio.tracks]]` hat `name`, `source` und je nach Quelle `apps` oder `device`:
 
@@ -325,7 +366,9 @@ crates/clipfarmer-core/   Bibliothek ohne Oberfläche (für die spätere Tauri-A
   examples/               Diagnose (audio_meter, app_audio_probe, export_test, clip_once)
 crates/clipfarmer-app/    Tray, globaler Hotkey, Toast/Ton, Pipe-Server (dünne Schicht)
 crates/clipfarmer-ui/     Übersicht (Tauri 2): src/main.rs Befehle, src/winshell.rs Ziehen/
-                          Kopieren/Papierkorb/Autostart, ui/ schlichtes HTML/JS ohne Node
+                          Kopieren/Papierkorb/Autostart, ui/ HTML/JS ohne Node:
+                          app.js Funktion, style.css Original(-Darkmode),
+                          aozora.css/.js Design Aozora, fonts/ (OFL)
 tools/sync-test.ps1       misst den Bild-Ton-Versatz automatisch
 tools/measure.ps1         misst RAM/CPU und testet den echten Hotkey
 ```

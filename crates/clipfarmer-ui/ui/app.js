@@ -1,4 +1,6 @@
-// ClipFarmer-Oberfläche – reine Funktion, Design folgt später.
+// ClipFarmer-Oberfläche: Funktion. Das Aussehen kommt aus style.css/aozora.css,
+// Effekte des Designs „Aozora“ aus aozora.js – sie hören auf die cf:…-Ereignisse,
+// die hier ausgelöst werden.
 'use strict';
 
 const { invoke, convertFileSrc } = window.__TAURI__.core;
@@ -6,6 +8,27 @@ const { listen } = window.__TAURI__.event;
 const $ = (id) => document.getElementById(id);
 window.addEventListener('error', (e) => invoke('log_js', { msg: `${e.message} (${e.filename}:${e.lineno})` }));
 window.addEventListener('unhandledrejection', (e) => invoke('log_js', { msg: 'Promise: ' + String(e.reason) }));
+
+// Ereignis für aozora.js (Animationen, Hinweise). Ohne Zuhörer passiert nichts.
+const emit = (name, detail) => document.dispatchEvent(new CustomEvent('cf:' + name, { detail }));
+const root = document.documentElement;
+// Aufwendige Übergänge nur im Design „Aozora“ und ohne „Animationen reduzieren“.
+const fancy = () => root.dataset.design === 'aozora' && !root.classList.contains('reduce-motion')
+  && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// Kurze Rückmeldung: in Aozora als eingeblendeter Hinweis, sonst wie bisher als Dialog.
+function notify(msg, kind = 'info') {
+  if (root.dataset.design === 'aozora' && window.cfToast) window.cfToast(msg, kind);
+  else alert(msg);
+}
+
+// Farbe einer Tonspur nach ihrer Bedeutung (nur Aozora zeigt sie), sonst nach Position.
+function trackTone(name, i) {
+  const n = String(name).toLowerCase();
+  const k = /spotify|musik|music/.test(n) ? 0 : /mic|mikro/.test(n) ? 1 : /discord|voice|team/.test(n) ? 2
+    : /rest|spiel|game/.test(n) ? 3 : /gesamt|mix|alle/.test(n) ? 4 : i % 6;
+  return `var(--track-${k})`;
+}
 
 // ------------------------------------------------------------------ Helfer
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -50,12 +73,19 @@ function show(view) {
   if (currentView === 'settings' && view !== 'settings' && settingsDirty()) {
     if (!confirm('Einstellungen wurden geändert, aber nicht gespeichert. Trotzdem wechseln?')) return;
   }
+  const from = currentView;
   currentView = view;
-  for (const v of ['library', 'editor', 'settings']) $('view-' + v).classList.toggle('hidden', v !== view);
-  document.querySelectorAll('.tab').forEach((t) =>
-    t.classList.toggle('active', t.dataset.view === view || (view === 'editor' && t.dataset.view === 'library')));
+  const swap = () => {
+    for (const v of ['library', 'editor', 'settings']) $('view-' + v).classList.toggle('hidden', v !== view);
+    document.querySelectorAll('.tab').forEach((t) =>
+      t.classList.toggle('active', t.dataset.view === view || (view === 'editor' && t.dataset.view === 'library')));
+    document.body.dataset.view = view;
+  };
+  if (from !== view && fancy() && document.startViewTransition) document.startViewTransition(swap);
+  else swap();
   if (view !== 'editor') $('video').pause();
   if (view === 'settings' && !settings) loadSettings();
+  emit('view', view);
 }
 document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => show(t.dataset.view)));
 
@@ -71,10 +101,12 @@ async function pollStatus() {
     dot.className = '';
     $('st-text').textContent = 'ClipFarmer läuft nicht – keine Aufnahme';
     $('st-buffer').textContent = '';
+    $('st-gauge').style.setProperty('--fill', '0%');
     $('st-tracks').textContent = '';
     $('st-hotkey').textContent = '–';
     $('btn-clipper').textContent = 'Clipper starten';
     $('btn-clip').disabled = true;
+    emit('status', null);
     return;
   }
   const s = r.status;
@@ -84,18 +116,27 @@ async function pollStatus() {
   if (s.last_error && s.state !== 'recording') text += ' – ' + s.last_error;
   $('st-text').textContent = text;
   $('st-buffer').textContent = `Buffer ${Math.round(s.buffered_secs)} s (Clip: ${s.seconds_before} s davor + ${s.seconds_after} s danach)`;
-  $('st-tracks').textContent = s.tracks.map((t) => `${t.name}: ${t.device ?? '–'}`).join(' · ') || 'kein Ton';
-  $('st-hotkey').textContent = s.hotkey || 'nicht registriert';
+  const fill = s.seconds_before > 0 ? Math.min(1, s.buffered_secs / s.seconds_before) : 1;
+  $('st-gauge').style.setProperty('--fill', (fill * 100).toFixed(1) + '%');
+  $('st-tracks').innerHTML = s.tracks.map((t, i) =>
+    `<span class="trk" style="--tc:${trackTone(t.name, i)}" title="${esc(t.device ?? '–')}">${esc(t.name)}<span class="dev">: ${esc(t.device ?? '–')}</span></span>`).join('<span class="dot"> · </span>') || 'kein Ton';
+  // Tasten einzeln, damit Aozora sie als Tastenkappen zeigen kann.
+  $('st-hotkey').innerHTML = s.hotkey ? s.hotkey.split('+').map((k) => `<kbd>${esc(k)}</kbd>`).join('<span class="plus">+</span>') : 'nicht registriert';
   $('btn-clipper').textContent = 'Clipper beenden';
   $('btn-clip').disabled = false;
-  if (clipsSaved !== null && s.clips_saved !== clipsSaved) loadLibrary();
+  if (clipsSaved !== null && s.clips_saved !== clipsSaved) {
+    loadLibrary();
+    if (s.clips_saved > clipsSaved) emit('clip-saved', s);
+  }
   clipsSaved = s.clips_saved;
+  emit('status', s);
 }
 setInterval(pollStatus, 1000);
 
 $('btn-clip').addEventListener('click', async () => {
   const r = await invoke('ipc_call', { req: { cmd: 'clip' } });
   if (!r.ok) showError(r.error);
+  else emit('clip-requested');
 });
 $('btn-clipper').addEventListener('click', async () => {
   if (clipperRunning) {
@@ -118,18 +159,38 @@ let anchorPath = null;      // für Umschalt+Klick
 // Exporte erkennt man an der Endung, die ClipFarmer anhängt.
 const isEdited = (c) => /_(schnitt|discord)(_\d+)?$/i.test(c.name);
 
-function applyDesign(name) {
-  document.documentElement.dataset.design = name || 'original';
+// Design umschalten. Für das nächste Öffnen merkt sich das Fenster die Wahl
+// (index.html setzt sie vor dem ersten Bild); die Titelleiste stellt Rust um.
+let frameFor = null;
+function applyDesign(name, reduceMotion) {
+  const d = name || 'original';
+  const before = root.dataset.design;
+  const motionBefore = root.classList.contains('reduce-motion');
+  root.dataset.design = d;
+  root.classList.toggle('reduce-motion', !!reduceMotion);
+  try {
+    localStorage.setItem('cf.design', d);
+    localStorage.setItem('cf.reduceMotion', reduceMotion ? '1' : '0');
+  } catch (_) { /* egal */ }
+  if (frameFor !== d) {
+    frameFor = d;
+    invoke('win_frame', { design: d }).catch((e) => invoke('log_js', { msg: 'win_frame: ' + e }));
+  }
+  if (before !== d || motionBefore !== !!reduceMotion) emit('design', d);
 }
 
+let libLoaded = false;
 async function loadLibrary() {
+  const before = libLoaded ? new Set(lib.clips.map((c) => c.name)) : null;
   try {
     lib = await invoke('library_list');
+    libLoaded = true;
+    freshNames = before ? new Set(lib.clips.filter((c) => !before.has(c.name)).map((c) => c.name)) : new Set();
   } catch (e) {
     $('lib-info').textContent = 'Fehler: ' + e;
     return;
   }
-  applyDesign(lib.ui.design);
+  applyDesign(lib.ui.design, lib.ui.reduce_motion);
   // Auswahl auf noch vorhandene Clips beschränken.
   const present = new Set(lib.clips.map((c) => c.path));
   for (const p of [...selected]) if (!present.has(p)) selected.delete(p);
@@ -145,9 +206,10 @@ function renderSide() {
   const cats = $('cat-list');
   cats.innerHTML = '';
   const n = { all: lib.clips.length, new: lib.clips.filter((c) => !c.saved).length, saved: lib.clips.filter((c) => c.saved).length };
-  for (const [key, label] of [['all', 'Alle Clips'], ['new', 'Nicht gespeichert'], ['saved', '★ Saved']]) {
+  for (const [key, label] of [['all', 'Alle Clips'], ['new', 'Nicht gespeichert'], ['saved', '<span class="o-only">★ </span>Saved']]) {
     const li = document.createElement('li');
-    li.textContent = `${label} (${n[key]})`;
+    li.dataset.cat = key;
+    li.innerHTML = `<span class="lbl">${label}</span> <span class="cnt">${n[key]}</span>`;
     li.classList.toggle('sel', category === key);
     li.addEventListener('click', () => { category = key; renderSide(); renderGrid(); });
     cats.appendChild(li);
@@ -162,7 +224,9 @@ function renderSide() {
   ul.innerHTML = '';
   const add = (label, value, num) => {
     const li = document.createElement('li');
-    li.textContent = `${label} (${num})`;
+    li.innerHTML = `<span class="lbl">${esc(label)}</span> <span class="cnt">${num}</span>`;
+    if (value !== null) li.style.setProperty('--gc', gameColor(value));
+    else li.classList.add('all-games');
     li.classList.toggle('sel', gameFilter === value);
     li.addEventListener('click', () => { gameFilter = value; renderSide(); renderGrid(); });
     ul.appendChild(li);
@@ -197,6 +261,19 @@ function visibleClips() {
 }
 
 let shown = []; // aktuell angezeigte Clips in Reihenfolge (für Umschalt+Klick)
+let gridKey = null;           // Filterzustand der letzten Anzeige
+let freshNames = new Set();   // seit dem vorigen Laden neu dazugekommen (Namen: Pfade ändern sich beim Verschieben)
+let pulse = new Set();        // gerade (ab)gewählte Karten – kleine Animation
+
+// Feste Farbe pro Spiel (Aozora: Raute neben dem Namen).
+const GAME_COLORS = ['#3d8fd1', '#f2a541', '#e8604c', '#6f9a4b', '#8d7ad6', '#2fa59a', '#d9739b'];
+function gameColor(name) {
+  let h = 0;
+  for (const ch of String(name)) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  return GAME_COLORS[h % GAME_COLORS.length];
+}
+
+const CAT_TITLES = { all: 'Alle Clips', new: 'Nicht gespeichert', saved: 'Saved' };
 
 function renderGrid() {
   const grid = $('grid');
@@ -205,26 +282,40 @@ function renderGrid() {
   const total = lib.clips.reduce((s, c) => s + c.size_bytes, 0);
   const shownSize = shown.reduce((s, c) => s + c.size_bytes, 0);
   $('lib-info').textContent = `Angezeigt: ${shown.length} Clips (${fmtSize(shownSize)}) · Gesamt: ${lib.clips.length} Clips, ${fmtSize(total)} · ${lib.dir}`;
+  $('lib-title').textContent = gameFilter === null ? CAT_TITLES[category] : (gameFilter || NO_GAME);
+  $('lib-sub').innerHTML = `<b>${shown.length}</b> ${shown.length === 1 ? 'Clip' : 'Clips'} · ${fmtSize(shownSize)}`
+    + (shown.length !== lib.clips.length ? `<span class="of"> — von ${lib.clips.length} · ${fmtSize(total)} gesamt</span>` : '');
+  $('lib-sub').title = lib.dir;
+  // Karten „landen“ nur, wenn Bereich/Filter wechseln – nicht bei jedem Häkchen oder Tastendruck.
+  const key = [category, gameFilter, $('f-time').value, $('f-kind').value, $('sort').value].join('|');
+  const landing = key !== gridKey;
+  const fresh = shown.filter((c) => freshNames.has(c.name)).map((c) => c.path);
+  freshNames = new Set();
+  gridKey = key;
+  grid.classList.toggle('landing', landing);
   if (!shown.length) {
     grid.innerHTML = lib.clips.length
-      ? '<div class="muted">Keine Clips für diese Filter.</div>'
-      : '<div class="muted">Keine Clips. Im Spiel den Hotkey drücken – der Clip erscheint hier automatisch.</div>';
+      ? '<div class="muted empty filtered">Keine Clips für diese Filter.</div>'
+      : '<div class="muted empty">Keine Clips. Im Spiel den Hotkey drücken – der Clip erscheint hier automatisch.</div>';
   }
-  for (const c of shown) {
+  shown.forEach((c, i) => {
     const card = document.createElement('div');
-    card.className = 'card' + (selected.has(c.path) ? ' selected' : '');
+    card.className = 'card' + (selected.has(c.path) ? ' selected' : '') + (pulse.has(c.path) ? ' pulse' : '')
+      + (fresh.includes(c.path) ? ' fresh' : '') + (c.saved ? ' is-saved' : '');
     card.dataset.path = c.path;
+    card.style.setProperty('--i', Math.min(i, 24));
+    card.style.setProperty('--gc', gameColor(c.game || ''));
     card.innerHTML = `
       <input type="checkbox" class="sel-box" title="Auswählen" ${selected.has(c.path) ? 'checked' : ''}>
       ${c.saved ? '<span class="badge" title="In Saved – von „Alle auswählen“ ausgenommen">★ Saved</span>' : ''}
       ${isEdited(c) ? '<span class="badge edit">bearbeitet</span>' : ''}
-      <img class="thumb" ${c.thumb ? `src="${convertFileSrc(c.thumb)}"` : ''} alt="">
+      <div class="thumb-wrap"><img class="thumb" ${c.thumb ? `src="${convertFileSrc(c.thumb)}"` : ''} alt=""><span class="dur">${fmtDur(c.duration_secs)}</span></div>
       <div class="meta">
         <span class="handle" title="Ziehen, z. B. nach Discord">⠿</span>
         <button class="star" title="${c.saved ? 'Aus Saved nehmen' : 'Behalten: nach Saved verschieben'}">${c.saved ? '★' : '☆'}</button>
         <div class="title" title="${esc(c.name)}">${esc(c.name)}</div>
-        <div>${esc(c.game || NO_GAME)}</div>
-        <div class="muted">${fmtDate(c.modified)} · ${fmtDur(c.duration_secs)} · ${fmtSize(c.size_bytes)} · ${c.audio_tracks.length} Tonspuren</div>
+        <div class="game">${esc(c.game || NO_GAME)}</div>
+        <div class="muted info"><span class="date">${fmtDate(c.modified)}</span><i> · </i><span class="d">${fmtDur(c.duration_secs)}</span><i> · </i><span class="size">${fmtSize(c.size_bytes)}</span><i> · </i><span class="tracks">${c.audio_tracks.length} Tonspuren</span></div>
       </div>`;
     card.querySelector('.sel-box').addEventListener('click', (e) => {
       e.stopPropagation();
@@ -241,8 +332,10 @@ function renderGrid() {
     });
     attachDrag(card.querySelector('.handle'), () => c.path);
     grid.appendChild(card);
-  }
+  });
+  pulse = new Set();
   updateSelBar();
+  if (fresh.length) emit('fresh', fresh);
 }
 
 function clickSelect(c, how) {
@@ -257,6 +350,7 @@ function clickSelect(c, how) {
   } else {
     selected.add(c.path);
   }
+  pulse.add(c.path);
   anchorPath = c.path;
   renderGrid();
 }
@@ -277,12 +371,15 @@ function updateSelBar() {
   $('sel-save').disabled = !sel.some((c) => !c.saved);
   $('sel-unsave').disabled = !savedCount;
   $('sel-all').textContent = category === 'saved' ? 'Alle auswählen' : 'Alle auswählen (ohne Saved)';
+  $('selbar').classList.toggle('has-sel', sel.length > 0);
 }
 
 // "Alle auswählen": alle angezeigten Clips – außer denen in Saved. Nur in der
 // Ansicht "★ Saved" selbst werden diese ausgewählt.
 function selectAll() {
-  for (const c of shown) if (category === 'saved' || !c.saved) selected.add(c.path);
+  for (const c of shown) {
+    if ((category === 'saved' || !c.saved) && !selected.has(c.path)) { selected.add(c.path); pulse.add(c.path); }
+  }
   renderGrid();
 }
 
@@ -293,6 +390,7 @@ function clearSelection() {
 
 async function setSaved(paths, saved) {
   if (ed && paths.includes(ed.clip.path)) releaseEditorFile();
+  emit('saved', { paths, saved }); // vor dem Neuzeichnen: Animation startet an den Karten
   try {
     const newPaths = await invoke('clips_set_saved', { paths, saved });
     paths.forEach((p, i) => { if (selected.delete(p)) selected.add(newPaths[i]); });
@@ -385,7 +483,10 @@ function openEditor(clip) {
   renderTracks();
   updateTrim();
   show('editor');
+  shownVals.clear();
+  startFrames();
   setupMixer(clip);
+  emit('editor', clip);
 }
 
 // ---- Live-Mischer: jede Tonspur als eigenes <audio>, über Web Audio gemischt
@@ -404,6 +505,7 @@ function teardownMixer() {
     try { p.source.disconnect(); p.gain.disconnect(); } catch (_) { /* schon getrennt */ }
   }
   mixer = null;
+  if (actx && actx.state === 'running') actx.suspend().catch(() => {});
 }
 
 async function setupMixer(clip) {
@@ -438,7 +540,7 @@ async function setupMixer(clip) {
   mixer = { players };
   applyGains();
   syncAudio(true);
-  if (!video.paused) playAudio();
+  if (!video.paused) playAudio(); else pauseAudio();
   $('mix-info').textContent = 'Häkchen = Spur hörbar und im Export. So wie du es hörst, wird es exportiert.';
 }
 
@@ -469,6 +571,8 @@ function playAudio() {
 function pauseAudio() {
   if (!mixer) return;
   for (const p of mixer.players) p.audio.pause();
+  // Im Stillstand nichts mitrechnen lassen (playAudio weckt ihn wieder).
+  if (actx && actx.state === 'running') actx.suspend().catch(() => {});
 }
 
 video.addEventListener('play', () => {
@@ -493,19 +597,30 @@ $('v-play').addEventListener('click', togglePlay);
 video.addEventListener('click', togglePlay);
 video.addEventListener('dblclick', () => (document.fullscreenElement ? document.exitFullscreen() : video.requestFullscreen()));
 
-// Bildschirm-Takt: Positionsstrich, Zeit, Ende des Ausschnitts, Pegel, Nachsynchronisieren.
+// Bildschirm-Takt im Editor: Positionsstrich, Zeit, Ende des Ausschnitts, Pegel,
+// Nachsynchronisieren. Läuft nur während der Wiedergabe; im Stillstand zeichnen
+// Spulen/Laden einmal neu. Geschrieben wird nur, was sich geändert hat.
 let lastSync = 0;
+let frameOn = false;
+const shownVals = new Map();
+function setIfChanged(key, apply, value) {
+  if (shownVals.get(key) === value) return;
+  shownVals.set(key, value);
+  apply(value);
+}
+function startFrames() {
+  if (!frameOn) { frameOn = true; requestAnimationFrame(frame); }
+}
 function frame(now) {
-  requestAnimationFrame(frame);
-  if (currentView !== 'editor' || !ed) return;
+  if (currentView !== 'editor' || !ed) { frameOn = false; return; }
   if (!video.paused && $('v-limit').checked && video.currentTime >= ed.end) {
     video.pause();
     video.currentTime = ed.end;
   }
   if (!video.paused && now - lastSync > 500) { lastSync = now; syncAudio(false); }
   const d = ed.clip.duration_secs || 1;
-  $('tl-pos').style.left = (video.currentTime / d) * 100 + '%';
-  $('v-time').textContent = `${fmtDur(video.currentTime)} / ${fmtDur(d)}`;
+  setIfChanged('pos', (v) => { $('tl-pos').style.left = v; }, (video.currentTime / d) * 100 + '%');
+  setIfChanged('time', (v) => { $('v-time').textContent = v; }, `${fmtDur(video.currentTime)} / ${fmtDur(d)}`);
   if (mixer) {
     mixer.players.forEach((p, i) => {
       const bar = document.getElementById('meter-' + i);
@@ -517,39 +632,43 @@ function frame(now) {
       }
       // -60 dB … 0 dB auf 0 … 100 %
       const db = peak > 0 ? 20 * Math.log10(peak) : -100;
-      bar.style.width = Math.max(0, Math.min(100, ((db + 60) / 60) * 100)) + '%';
+      const w = Math.round(Math.max(0, Math.min(100, ((db + 60) / 60) * 100))) + '%';
+      if (bar.style.width !== w) bar.style.width = w;
     });
   }
+  if (video.paused) { frameOn = false; return; }
+  requestAnimationFrame(frame);
 }
-requestAnimationFrame(frame);
-
+for (const ev of ['play', 'pause', 'seeking', 'seeked', 'timeupdate', 'loadeddata']) video.addEventListener(ev, startFrames);
 function renderTracks() {
   const t = $('ed-tracks');
   t.innerHTML = '<tr><th>An</th><th>Spur</th><th>Pegel</th><th>Lautstärke</th><th></th></tr>';
   if (!ed.tracks.length) return;
   ed.tracks.forEach((tr, i) => {
     const row = document.createElement('tr');
+    row.className = 'trk-row' + (tr.on ? '' : ' off');
+    row.style.setProperty('--tc', trackTone(tr.name, i));
     row.innerHTML = `
       <td><input type="checkbox" ${tr.on ? 'checked' : ''}></td>
-      <td>${tr.index + 1}. ${esc(tr.name)}</td>
+      <td class="tname"><span class="tno">${tr.index + 1}. </span>${esc(tr.name)}</td>
       <td><div class="meter ${tr.on ? '' : 'off'}"><div id="meter-${i}"></div></div></td>
-      <td><input type="range" min="0" max="200" step="5" value="${tr.vol}"></td>
+      <td><input type="range" min="0" max="200" step="5" value="${tr.vol}" style="--v:${tr.vol / 2}%"></td>
       <td class="vol">${tr.vol} %</td>`;
     row.querySelector('input[type=checkbox]').addEventListener('change', (e) => {
       tr.on = e.target.checked;
       row.querySelector('.meter').classList.toggle('off', !tr.on);
+      row.classList.toggle('off', !tr.on);
       applyGains();
     });
-    row.querySelector('input[type=range]').addEventListener('input', (e) => {
-      tr.vol = Number(e.target.value);
-      row.querySelector('.vol').textContent = tr.vol + ' %';
+    const setVol = (el, v) => {
+      tr.vol = v;
+      el.value = v;
+      el.style.setProperty('--v', v / 2 + '%');
+      row.querySelector('.vol').textContent = v + ' %';
       applyGains();
-    });
-    row.querySelector('input[type=range]').addEventListener('dblclick', (e) => {
-      tr.vol = 100; e.target.value = 100;
-      row.querySelector('.vol').textContent = '100 %';
-      applyGains();
-    });
+    };
+    row.querySelector('input[type=range]').addEventListener('input', (e) => setVol(e.target, Number(e.target.value)));
+    row.querySelector('input[type=range]').addEventListener('dblclick', (e) => setVol(e.target, 100));
     t.appendChild(row);
   });
 }
@@ -715,7 +834,7 @@ $('ed-save').addEventListener('click', async () => {
 $('ed-reveal').addEventListener('click', () => invoke('reveal', { path: ed.clip.path }));
 attachDrag($('ed-drag'), () => ed && ed.clip.path);
 $('ed-copy').addEventListener('click', () => invoke('copy_file', { path: ed.clip.path })
-  .then(() => alert('Kopiert. In Discord einfach Strg+V drücken.')).catch(showError));
+  .then(() => notify('Kopiert. In Discord einfach Strg+V drücken.', 'ok')).catch(showError));
 
 // ---- Export
 let exportId = null;
@@ -759,10 +878,11 @@ listen('export-done', (e) => {
   $('x-result-text').innerHTML = `<b>Fertig:</b> ${esc(fileName(d.path))}${inSaved ? ' <b>(★ in Saved)</b>' : ''}<br>${fmtSize(d.size_bytes)} · ${esc(d.detail)}`;
   $('x-result').classList.remove('hidden');
   loadLibrary();
+  emit('export-done', d);
 });
 attachDrag($('x-drag'), () => lastExport);
 $('x-copyfile').addEventListener('click', () => lastExport && invoke('copy_file', { path: lastExport })
-  .then(() => alert('Kopiert. In Discord einfach Strg+V drücken.')).catch(showError));
+  .then(() => notify('Kopiert. In Discord einfach Strg+V drücken.', 'ok')).catch(showError));
 $('x-reveal').addEventListener('click', () => lastExport && invoke('reveal', { path: lastExport }));
 $('x-open').addEventListener('click', () => lastExport && invoke('open_path', { path: lastExport }));
 
@@ -816,7 +936,10 @@ function renderSettings() {
     ${field('Speicherordner', `<span class="row"><input type="text" data-path="clip.output_dir" data-type="text" size="50"><button id="pick-out">Durchsuchen …</button></span>`, '%USERPROFILE% usw. werden ersetzt.')}
   </fieldset>
   <fieldset><legend>Darstellung</legend>
-    ${field('Designmodus', opt('ui.design', settings.designs), 'Weitere Designs folgen.')}
+    ${field('Designmodus', opt('ui.design', settings.designs),
+      'Original = schlicht hell · Original Darkmode = dasselbe dunkel · Aozora = Himmel, Animationen, eigene Titelleiste.')}
+    ${field('Animationen reduzieren', chk('ui.reduce_motion'),
+      'Nur für Aozora: Wolken, Lichtpunkte und Flug-Animationen bleiben aus – spart etwas Leistung, solange das Fenster offen ist.')}
     ${field('Exporte direkt behalten', chk('ui.exports_to_saved'),
       'Zugeschnittene und Discord-Exporte landen im Unterordner „Saved“ und sind damit von „Alle auswählen → Löschen“ ausgenommen. Lässt sich pro Export im Editor ändern.')}
   </fieldset>
@@ -1015,7 +1138,8 @@ $('s-save').addEventListener('click', async () => {
   try {
     const msg = await invoke('settings_save', { config: draft, autostart });
     $('s-msg').textContent = msg;
-    applyDesign(draft.ui.design);
+    applyDesign(draft.ui.design, draft.ui.reduce_motion);
+    lib.ui = clone(draft.ui);
     await loadSettings();
     loadLibrary();
     setTimeout(pollStatus, 1500);

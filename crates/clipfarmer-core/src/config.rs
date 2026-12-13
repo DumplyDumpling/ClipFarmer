@@ -26,22 +26,46 @@ pub struct Config {
     pub ui: UiConfig,
 }
 
-/// Einstellungen nur für die Übersicht (die Aufnahme ignoriert sie).
+/// Einstellungen nur für die Übersicht (die Aufnahme ignoriert sie). Bewusst
+/// ohne `deny_unknown_fields` und ohne Prüfung in [`Config::validate`]: eine
+/// neue Darstellungs-Option darf ein älteres Aufnahmeprogramm nie stoppen.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct UiConfig {
-    /// Aussehen der Übersicht. Bisher nur "original".
+    /// Aussehen der Übersicht, siehe [`DESIGNS`].
     pub design: String,
     /// Exporte (Zuschneiden, Discord) direkt in den Unterordner "Saved" legen.
     pub exports_to_saved: bool,
+    /// Animationen der Übersicht auf das Nötigste beschränken.
+    pub reduce_motion: bool,
 }
 
 /// Verfügbare Designs der Übersicht (Wert, Anzeigename).
-pub const DESIGNS: &[(&str, &str)] = &[("original", "Original")];
+pub const DESIGNS: &[(&str, &str)] =
+    &[("original", "Original"), ("original-dark", "Original Darkmode"), ("aozora", "Aozora")];
 
 impl Default for UiConfig {
     fn default() -> Self {
-        Self { design: "original".into(), exports_to_saved: true }
+        Self { design: "original".into(), exports_to_saved: true, reduce_motion: false }
+    }
+}
+
+impl UiConfig {
+    /// Fehler, wenn es das Design nicht gibt (für das Speichern in der Übersicht).
+    pub fn validate(&self) -> Result<()> {
+        if !DESIGNS.iter().any(|(d, _)| *d == self.design) {
+            let list: Vec<&str> = DESIGNS.iter().map(|(d, _)| *d).collect();
+            bail!("ui.design \"{}\" gibt es nicht (möglich: {})", self.design, list.join(", "));
+        }
+        Ok(())
+    }
+
+    /// Unbekanntes Design (z. B. Tippfehler in der Datei) → "original".
+    pub fn normalized(mut self) -> Self {
+        if self.validate().is_err() {
+            self.design = Self::default().design;
+        }
+        self
     }
 }
 
@@ -355,10 +379,7 @@ impl Config {
         if tracks.iter().filter(|t| t.source == TrackSource::Rest).count() > 1 {
             bail!("Höchstens eine Tonspur mit source = \"rest\"");
         }
-        if !DESIGNS.iter().any(|(d, _)| *d == self.ui.design) {
-            let list: Vec<&str> = DESIGNS.iter().map(|(d, _)| *d).collect();
-            bail!("ui.design \"{}\" gibt es nicht (möglich: {})", self.ui.design, list.join(", "));
-        }
+        // [ui] prüft nur die Übersicht (UiConfig::validate) – die Aufnahme braucht es nicht.
         Ok(())
     }
 
@@ -467,5 +488,17 @@ mod tests {
     #[test]
     fn rejects_odd_resolution() {
         assert!(Config::from_toml("[video]\nwidth = 1921\n").is_err());
+    }
+
+    #[test]
+    fn ui_section_never_blocks_recording() {
+        // Unbekanntes Design oder neuer [ui]-Schlüssel: Config bleibt gültig.
+        let cfg = Config::from_toml("[ui]\ndesign = \"gibtsnicht\"\nkuenftige_option = 3\n").unwrap();
+        assert!(cfg.ui.validate().is_err());
+        assert_eq!(cfg.ui.clone().normalized().design, "original");
+        let cfg = Config::from_toml("[ui]\ndesign = \"aozora\"\nreduce_motion = true\n").unwrap();
+        assert!(cfg.ui.validate().is_ok());
+        assert!(cfg.ui.reduce_motion);
+        assert!(DESIGNS.iter().any(|(d, _)| *d == "original-dark"));
     }
 }

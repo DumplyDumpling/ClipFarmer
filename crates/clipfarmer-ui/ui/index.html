@@ -1,17 +1,47 @@
 <!DOCTYPE html>
-<html lang="de">
+<html lang="de" data-design="original">
 <head>
 <meta charset="utf-8">
 <title>ClipFarmer</title>
+<script>
+  // Design schon vor dem ersten Bild setzen, sonst blitzt kurz das vorige auf.
+  // Maßgeblich bleibt config.toml – app.js gleicht nach dem Laden ab.
+  (function () {
+    var d = 'original', m = false;
+    try { d = localStorage.getItem('cf.design') || d; m = localStorage.getItem('cf.reduceMotion') === '1'; } catch (e) { /* egal */ }
+    if (['original', 'original-dark', 'aozora'].indexOf(d) < 0) d = 'original';
+    document.documentElement.dataset.design = d;
+    if (m) document.documentElement.classList.add('reduce-motion');
+  })();
+</script>
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="aozora.css">
 </head>
 <body>
+<div id="sky" aria-hidden="true"></div>
+
 <div id="toolbar">
-  <button class="tab active" data-view="library">Clips</button>
-  <button class="tab" data-view="settings">Einstellungen</button>
+  <div class="brand" aria-hidden="true">
+    <svg class="logo" viewBox="0 0 32 32">
+      <path class="logo-frame" d="M16 1.8 30.2 16 16 30.2 1.8 16Z"/>
+      <path class="logo-play" d="M12.6 10.4 22 16l-9.4 5.6Z"/>
+      <path class="logo-leaf" d="M12.6 10.4c-.9-3.3 1.2-6 5.1-6.4-.1 3.4-2.1 5.7-5.1 6.4Z"/>
+    </svg>
+    <span class="wordmark">ClipFarmer</span>
+    <span class="edition">青空 · Aozora</span>
+  </div>
+  <nav class="tabs">
+    <button class="tab active" data-view="library" data-ja="記録">Clips</button>
+    <button class="tab" data-view="settings" data-ja="設定">Einstellungen</button>
+  </nav>
   <span class="spacer"></span>
   <button id="btn-clip" title="Clip jetzt speichern (wie der Hotkey)">Clip speichern</button>
   <button id="btn-clipper">Clipper beenden</button>
+  <div class="winctl">
+    <button data-win="min" title="Minimieren"><svg viewBox="0 0 10 10"><path d="M1 5h8"/></svg></button>
+    <button data-win="max" title="Maximieren / Wiederherstellen"><svg viewBox="0 0 10 10"><rect class="i-max" x="1.5" y="1.5" width="7" height="7"/><path class="i-restore" d="M1.5 3.5h5v5h-5zM3.5 3.5v-2h5v5h-2"/></svg></button>
+    <button data-win="close" title="Schließen"><svg viewBox="0 0 10 10"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7"/></svg></button>
+  </div>
 </div>
 
 <!-- ============ Bibliothek ============ -->
@@ -23,7 +53,12 @@
     <ul id="game-list"></ul>
   </div>
   <div id="library-main">
-    <div class="row">
+    <div id="lib-head" class="view-head">
+      <div class="kicker"><span lang="ja">記録</span> Logbuch</div>
+      <h1 id="lib-title">Alle Clips</h1>
+      <div id="lib-sub" class="sub"></div>
+    </div>
+    <div class="row" id="filters">
       <input id="search" type="search" placeholder="Suchen …">
       <select id="f-time" title="Zeitraum">
         <option value="">Jeder Zeitraum</option>
@@ -45,8 +80,8 @@
         <option value="long">Längste zuerst</option>
         <option value="name">Name</option>
       </select>
-      <button id="btn-refresh">Aktualisieren</button>
-      <button id="btn-open-dir">Ordner öffnen</button>
+      <button id="btn-refresh" title="Aktualisieren">Aktualisieren</button>
+      <button id="btn-open-dir" title="Ordner öffnen">Ordner öffnen</button>
     </div>
     <div class="row" id="selbar">
       <button id="sel-all" title="Strg+A">Alle auswählen</button>
@@ -57,7 +92,7 @@
       <button id="sel-unsave">Aus Saved nehmen</button>
       <button id="sel-delete" title="Entf">Löschen</button>
     </div>
-    <div class="muted small">Klick = öffnen · Häkchen, Strg+Klick oder Umschalt+Klick = auswählen · „Alle auswählen“ lässt Clips in <b>Saved</b> aus</div>
+    <div class="muted small" id="lib-hint">Klick = öffnen · Häkchen, Strg+Klick oder Umschalt+Klick = auswählen · „Alle auswählen“ lässt Clips in <b>Saved</b> aus</div>
     <div id="grid"></div>
     <div id="lib-info" class="muted small"></div>
   </div>
@@ -65,29 +100,30 @@
 
 <!-- ============ Editor ============ -->
 <div id="view-editor" class="view hidden">
-  <div class="row">
+  <div class="row" id="ed-head">
     <button id="ed-back">&larr; Zurück</button>
-    <input id="ed-name" type="text" size="40">
-    <button id="ed-rename">Umbenennen</button>
+    <input id="ed-name" type="text" size="40" spellcheck="false">
+    <button id="ed-rename" title="Umbenennen (Name links ändern, dann hier klicken)">Umbenennen</button>
     <button id="ed-save">★ Behalten (Saved)</button>
-    <button id="ed-reveal">Im Ordner zeigen</button>
-    <button id="ed-delete">Löschen</button>
+    <button id="ed-reveal" title="Im Ordner zeigen">Im Ordner zeigen</button>
+    <button id="ed-delete" title="Löschen (Papierkorb)">Löschen</button>
     <span class="handle" id="ed-drag" title="Mit gedrückter Maustaste z. B. nach Discord ziehen">⠿ Original ziehen</span>
-    <button id="ed-copy" title="Danach in Discord Strg+V">Original kopieren</button>
+    <button id="ed-copy" title="Original kopieren – danach in Discord Strg+V">Original kopieren</button>
   </div>
   <div id="ed-body">
     <div id="ed-left">
-      <video id="video" preload="auto"></video>
-      <div class="row">
+      <div id="vframe"><video id="video" preload="auto"></video></div>
+      <div class="row" id="v-bar">
         <button id="v-play" style="min-width:90px">▶ Play</button>
         <span id="v-time" class="mono">0:00.0 / 0:00.0</span>
         <label><input type="checkbox" id="v-limit" checked> Nur Ausschnitt abspielen</label>
         <span class="spacer"></span>
         <span class="muted small">Leertaste = Play/Pause · ←/→ = 1 s · I = Start · O = Ende</span>
       </div>
-      <fieldset>
+      <fieldset id="trim-box">
         <legend>Zuschneiden – die blauen Griffe an den Enden ziehen</legend>
         <div id="timeline">
+          <div id="tl-ruler"></div>
           <div id="tl-sel"></div>
           <div id="tl-h-start" class="tl-handle" title="Start ziehen"></div>
           <div id="tl-h-end" class="tl-handle" title="Ende ziehen"></div>
@@ -104,19 +140,19 @@
       </fieldset>
     </div>
     <div id="ed-right">
-      <fieldset>
+      <fieldset id="mix-box">
         <legend>Tonspuren (live mischen)</legend>
         <div class="muted small" id="mix-info">So wie du es hörst, wird es auch exportiert.</div>
         <table id="ed-tracks"></table>
       </fieldset>
-      <fieldset>
+      <fieldset id="export-box">
         <legend>Exportieren</legend>
         <div class="col">
           <button id="x-copy">Schnell zuschneiden</button>
           <div class="muted small">Ohne Neukodierung, alle Spuren bleiben getrennt. Anfang bis 1 s früher.</div>
           <button id="x-quality">Genau zuschneiden (Ton gemischt)</button>
           <div class="muted small">Neu kodiert in voller Qualität, nur die oben gewählten Spuren.</div>
-          <div class="row">
+          <div class="row" id="x-discord-row">
             <button id="x-discord">Für Discord exportieren</button>
             <select id="x-size">
               <option value="10000000">10 MB (ohne Nitro)</option>
@@ -125,7 +161,7 @@
             </select>
           </div>
           <div class="muted small" id="x-estimate"></div>
-          <label><input type="checkbox" id="x-to-saved"> Ergebnis in „Saved“ ablegen (behalten)</label>
+          <label id="x-to-saved-label"><input type="checkbox" id="x-to-saved"> Ergebnis in „Saved“ ablegen (behalten)</label>
         </div>
         <div id="x-progress" class="hidden">
           <progress id="x-bar" max="1" value="0"></progress>
@@ -149,6 +185,11 @@
 
 <!-- ============ Einstellungen ============ -->
 <div id="view-settings" class="view hidden">
+  <div class="view-head" id="set-head">
+    <div class="kicker"><span lang="ja">設定</span> Konfiguration</div>
+    <h1>Einstellungen</h1>
+    <div class="sub">Steht in config.toml · die Aufnahme übernimmt Änderungen beim Speichern</div>
+  </div>
   <div id="settings-form"></div>
   <div class="row sticky">
     <button id="s-save"><b>Speichern und übernehmen</b></button>
@@ -160,11 +201,12 @@
 
 <div id="statusbar">
   <span id="st-dot">●</span> <span id="st-text">Verbinde …</span>
-  <span class="sep">|</span> <span id="st-buffer"></span>
+  <span class="sep">|</span> <span id="st-gauge" title="Ring-Buffer gefüllt"><i></i></span><span id="st-buffer"></span>
   <span class="sep">|</span> <span id="st-tracks"></span>
-  <span class="sep">|</span> Hotkey: <span id="st-hotkey"></span>
+  <span class="sep">|</span> <span class="st-label">Hotkey:</span> <span id="st-hotkey"></span>
 </div>
 
 <script src="app.js"></script>
+<script src="aozora.js"></script>
 </body>
 </html>

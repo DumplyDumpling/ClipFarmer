@@ -98,8 +98,10 @@
 
 [ui]
 # Nur für die Übersicht (clipfarmer-ui.exe), die Aufnahme ignoriert diesen Abschnitt.
-# Aussehen der Übersicht. Bisher gibt es nur "original".
+# Aussehen der Übersicht: "original", "original-dark" (Original Darkmode) oder "aozora".
 # design = "original"
 # Exporte (Zuschneiden, Discord) direkt in den Unterordner "Saved" des Clip-Ordners
 # legen. Clips in "Saved" werden von "Alle auswählen" nicht erfasst.
 # exports_to_saved = true
+# Animationen der Übersicht auf das Nötigste beschränken.
+# reduce_motion = false

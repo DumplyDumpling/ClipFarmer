@@ -2,7 +2,8 @@
 //! (Discord), Einstellungen, Status. Läuft nur, solange das Fenster offen ist; die
 //! Aufnahme macht weiterhin clipfarmer.exe im Hintergrund (Verbindung per Pipe).
 //!
-//! Das Frontend (ui/) ist bewusst schlichtes HTML ohne Design – erst Funktion.
+//! Das Frontend (ui/) ist schlichtes HTML/JS ohne Build-Schritt; Designs:
+//! style.css (Original, Original Darkmode) und aozora.css/aozora.js.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -185,7 +186,7 @@ fn library_list(app: AppHandle, state: State<'_, UiState>) -> R<Library> {
             }
         }
     }
-    Ok(Library { saved_dir: library::saved_dir(&dir), dir, clips, ui: cfg.ui })
+    Ok(Library { saved_dir: library::saved_dir(&dir), dir, clips, ui: cfg.ui.normalized() })
 }
 
 fn thumb_worker(app: AppHandle, rx: std::sync::mpsc::Receiver<(PathBuf, f64)>) {
@@ -454,6 +455,7 @@ fn audio_apps() -> Vec<String> {
 #[tauri::command(async)]
 fn settings_save(config: Config, autostart: bool) -> R<String> {
     config.validate().map_err(err)?;
+    config.ui.validate().map_err(err)?;
     let toml = config.to_toml().map_err(err)?;
     let text = format!(
         "# ClipFarmer-Konfiguration – geschrieben von der Oberfläche.\n\
@@ -470,6 +472,49 @@ fn settings_save(config: Config, autostart: bool) -> R<String> {
         Ok(r) => Ok(format!("Gespeichert. Übernehmen: {}", r.error.unwrap_or_default())),
         Err(_) => Ok("Gespeichert. ClipFarmer läuft gerade nicht – gilt beim nächsten Start.".into()),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Fenster (eigene Titelleiste im Design "Aozora")
+// ---------------------------------------------------------------------------
+
+/// Designs, die ihre eigene Titelleiste zeichnen (Fenster ohne Windows-Rahmen).
+fn design_frameless(design: &str) -> bool {
+    design == "aozora"
+}
+
+/// Windows-Titelleiste an/aus – je nach Design.
+#[tauri::command(async)]
+fn win_frame(window: WebviewWindow, design: String) -> R<()> {
+    let frameless = design_frameless(&design);
+    if window.is_decorated().map_err(err)? == frameless {
+        window.set_decorations(!frameless).map_err(err)?;
+    }
+    Ok(())
+}
+
+/// Knöpfe und Ziehen der eigenen Titelleiste.
+#[tauri::command(async)]
+fn win_action(window: WebviewWindow, action: String) -> R<()> {
+    match action.as_str() {
+        "min" => window.minimize(),
+        "max" => {
+            if window.is_maximized().map_err(err)? {
+                window.unmaximize()
+            } else {
+                window.maximize()
+            }
+        }
+        "close" => window.close(),
+        "drag" => window.start_dragging(),
+        other => return Err(format!("unbekannte Fensteraktion: {other}")),
+    }
+    .map_err(err)
+}
+
+#[tauri::command(async)]
+fn win_maximized(window: WebviewWindow) -> bool {
+    window.is_maximized().unwrap_or(false)
 }
 
 #[tauri::command(async)]
@@ -524,6 +569,12 @@ fn main() {
             *app.state::<UiState>().thumb_tx.lock().unwrap() = Some(tx);
             let handle = app.handle().clone();
             std::thread::spawn(move || thumb_worker(handle, rx));
+            // Rahmen schon vor dem ersten Bild passend zum Design setzen.
+            if let (Ok(cfg), Some(w)) = (load_config(), app.get_webview_window("main"))
+                && design_frameless(&cfg.ui.design)
+            {
+                let _ = w.set_decorations(false);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -545,6 +596,9 @@ fn main() {
             settings_save,
             audio_apps,
             pick_folder,
+            win_frame,
+            win_action,
+            win_maximized,
         ])
         .run(tauri::generate_context!())
         .expect("ClipFarmer-Oberfläche starten");
