@@ -3,3 +3,4 @@
 *.mkv
 *.log
 /crates/clipfarmer-ui/gen
+/dist

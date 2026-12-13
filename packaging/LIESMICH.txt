@@ -1,0 +1,77 @@
+ClipFarmer – Kurzanleitung
+==========================
+
+ClipFarmer nimmt im Hintergrund ständig die letzten Sekunden deines Bildschirms
+auf. Drückst du Strg+Umschalt+F9, wird daraus ein Clip: 60 s davor + 30 s danach,
+mit getrennten Tonspuren für Spiel, Discord, Spotify und Mikrofon.
+
+Anti-Cheat: ClipFarmer filmt nur den Bildschirm über die offizielle Windows-
+Schnittstelle (Desktop Duplication) und nimmt den Ton über WASAPI auf. Es greift
+nicht in Spiele ein: keine Injektion, keine Hooks, kein Overlay.
+
+
+1. Was du brauchst
+------------------
+- Windows 10 (ab Version 2004) oder Windows 11, 64 Bit.
+- FFmpeg. Einmal in PowerShell oder der Eingabeaufforderung eingeben:
+
+      winget install Gyan.FFmpeg
+
+  ClipFarmer findet es danach von selbst. Alternativ legst du ffmpeg.exe und
+  ffprobe.exe einfach neben clipfarmer.exe.
+- Eine Grafikkarte mit Video-Encoder (NVIDIA, AMD oder Intel). Sie wird
+  automatisch erkannt. Ohne passende GPU nimmt ClipFarmer den CPU-Encoder, der
+  mehr Leistung kostet.
+- Microsoft Edge WebView2 für das Übersichtsfenster. Das ist bei Windows 11 und
+  aktuellen Windows-10-Versionen schon dabei.
+
+
+2. Einrichten
+-------------
+- Den Ordner aus dem ZIP an einen festen Ort entpacken, z. B. C:\Tools\ClipFarmer.
+  Verschiebst du ihn später, zeigt „Mit Windows starten“ ins Leere.
+- clipfarmer.exe starten. Weil das Programm nicht signiert ist, warnt Windows
+  beim ersten Mal („Der Computer wurde durch Windows geschützt“). Dann auf
+  „Weitere Informationen“ und danach auf „Trotzdem ausführen“ klicken.
+- Unten rechts im Infobereich erscheint das ClipFarmer-Symbol. Eventuell
+  steckt es hinter dem kleinen Pfeil.
+
+
+3. Benutzen
+-----------
+- Clip speichern: Strg+Umschalt+F9, auch mitten im Spiel. Etwa 30 s später
+  kommen ein Ton und eine Meldung. Die Clips liegen in Videos\ClipFarmer.
+- Ein Doppelklick aufs Symbol öffnet die Übersicht. Dort kannst du:
+  - Clips ansehen und zuschneiden,
+  - Tonspuren mischen,
+  - Clips für Discord verkleinern und per Ziehen in einen Chat legen.
+- Unter „Einstellungen“ in der Übersicht änderst du Hotkey, Cliplänge,
+  Tonspuren, Autostart und Design. Designs: Original, Original Darkmode, Aozora
+  und Outlaw.
+- Ein Rechtsklick aufs Symbol öffnet das Menü, dort auch „Beenden“.
+
+
+4. Gut zu wissen
+----------------
+- Tonspuren:
+  - Spotify und Discord bekommen eigene Spuren, sobald sie Ton ausgeben.
+  - „Spiel & Rest“ ist aller übrige Ton.
+  - Das Mikrofon ist das Windows-Standardmikrofon.
+- Der Puffer schreibt laufend etwa 1,5 MB/s in den TEMP-Ordner (SSD empfohlen).
+  Liegen bleiben davon immer nur etwa 72 s.
+- Konfiguration: %APPDATA%\ClipFarmer\config.toml
+  Protokoll:     %LOCALAPPDATA%\ClipFarmer\clipfarmer.log
+
+
+5. Entfernen
+------------
+- In den Einstellungen „Mit Windows starten“ ausschalten.
+- ClipFarmer über das Menü am Symbol beenden und den Ordner löschen.
+- Optional auch %APPDATA%\ClipFarmer und %LOCALAPPDATA%\ClipFarmer löschen.
+
+
+Lizenzen
+--------
+ClipFarmer steht unter der MIT-Lizenz (siehe LICENSE). Die eingebauten Schriften
+und Bibliotheken stehen mit ihren Lizenzen in THIRD-PARTY-NOTICES.txt.
+FFmpeg ist nicht enthalten.

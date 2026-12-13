@@ -16,6 +16,17 @@ Clip von **60 s vor bis 30 s nach** dem Tastendruck als MP4 (H.264 + AAC).
 
 Details zur Messung: [Messwerte](#messwerte).
 
+## Download (ohne selbst zu bauen)
+
+1. Unter **Releases** (rechts auf der GitHub-Seite) das ZIP
+   `ClipFarmer-<Version>-windows-x64.zip` herunterladen.
+2. An einen festen Ort entpacken, z. B. `C:\Tools\ClipFarmer`.
+3. Einmalig FFmpeg installieren: `winget install Gyan.FFmpeg`.
+4. `clipfarmer.exe` starten. Weil die Datei nicht signiert ist, warnt Windows beim ersten
+   Mal: „Weitere Informationen“ → „Trotzdem ausführen“.
+
+Alles Weitere steht in der `LIESMICH.txt` im ZIP.
+
 ---
 
 ## Anti-Cheat-Sicherheit
@@ -66,7 +77,7 @@ Danach ein **neues** Terminal öffnen, damit der PATH stimmt.
 ```powershell
 cd C:\Users\<du>\Projekte\ClipFarmer
 cargo build --release --workspace
-cargo test --workspace             # 28 Unit-Tests
+cargo test --workspace             # Unit-Tests
 ```
 
 Ergebnis in `target\release\`:
@@ -78,6 +89,27 @@ Ergebnis in `target\release\`:
 FFmpeg wird automatisch gefunden,
 und zwar in dieser Reihenfolge: Config → `ffmpeg.exe` neben `clipfarmer.exe` → PATH →
 winget-Installation. Für eine portable Version legst du `ffmpeg.exe` einfach neben `clipfarmer.exe`.
+
+Beide Exe-Dateien brauchen außer Windows nichts. Die VC-Runtime ist fest eingebunden, ein
+„Visual C++ Redistributable“ ist also nicht nötig. Die WebView2 ist bei Windows 11 und
+aktuellen Windows-10-Versionen dabei.
+
+### Paket zum Weitergeben (z. B. als GitHub-Release)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\package.ps1
+```
+
+Das Skript baut im Release-Modus und legt `dist\ClipFarmer-<Version>-windows-x64.zip` an. Darin:
+- die beiden Exe-Dateien,
+- `LIESMICH.txt` (Kurzanleitung, Quelle: `packaging\LIESMICH.txt`),
+- `LICENSE.txt` und `config.example.toml`,
+- `THIRD-PARTY-NOTICES.txt` mit den Lizenztexten aller eingebauten Rust-Bibliotheken und
+  Schriften, automatisch aus `cargo metadata` gesammelt.
+
+FFmpeg liegt bewusst nicht bei: Es ist groß, hat eigene Lizenzbedingungen und wird mit
+`winget install Gyan.FFmpeg` aktuell gehalten. Die Version steht in `Cargo.toml` unter
+`[workspace.package]`.
 
 ### Starten
 
@@ -408,6 +440,8 @@ crates/clipfarmer-ui/     Übersicht (Tauri 2): src/main.rs Befehle, src/winshel
                           Designs, fonts/ (OFL bzw. Apache-2.0)
 tools/sync-test.ps1       misst den Bild-Ton-Versatz automatisch
 tools/measure.ps1         misst RAM/CPU und testet den echten Hotkey
+tools/package.ps1         baut das ZIP zum Weitergeben (dist\)
+packaging/LIESMICH.txt    Kurzanleitung, die ins ZIP kommt
 ```
 
 **Vorbereitet für später.** Phase 3 (LoL Live Client

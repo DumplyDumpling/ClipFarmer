@@ -467,6 +467,7 @@ dependencies = [
  "clipfarmer-core",
  "crossbeam-channel",
  "global-hotkey",
+ "static_vcruntime",
  "tauri-winrt-notification",
  "tracing",
  "tracing-subscriber",
